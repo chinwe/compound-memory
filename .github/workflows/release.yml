@@ -8,24 +8,19 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     # Trusted Publisher (OIDC): PyPI 侧预配置 owner/repo/workflow/environment 后免 token 发布
-    # 显式声明 permissions 后未列出的权限归零:contents: read 是 checkout 的 fetch 所必需
+    # 显式声明 permissions 后未列出的权限归零:contents: write 是创建 GitHub Release 所必需
     permissions:
       id-token: write
-      contents: read
+      contents: write
     environment: pypi
     steps:
       - uses: actions/checkout@v7
 
       - uses: astral-sh/setup-uv@v7
 
-      - name: Verify tag matches version
-        # PyPI 版本不可重传:tag 与 pyproject 版本不一致必须在这里响亮失败
-        run: |
-          VERSION="v$(grep -m1 '^version' pyproject.toml | sed 's/version = "\(.*\)"/\1/')"
-          if [ "$VERSION" != "${GITHUB_REF_NAME}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match pyproject ${VERSION}"
-            exit 1
-          fi
+      - name: Verify release metadata and manifests
+        # PyPI 版本不可重传:tag、pyproject、server.json、CHANGELOG 与插件清单必须一致
+        run: uv run python scripts/release.py check --version "${GITHUB_REF_NAME#v}" --allow-dirty --skip-checks
 
       - name: Build distributions
         run: uv build
@@ -50,3 +45,14 @@ jobs:
         run: |
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run python scripts/release.py notes --version "${GITHUB_REF_NAME#v}" --out release-notes.md
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "GitHub Release ${GITHUB_REF_NAME} already exists; skipping."
+          else
+            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md
+          fi
