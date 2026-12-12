@@ -138,3 +138,36 @@ def test_include_archived_defaults_to_false() -> None:
     """缺省参数即检索面：归档记忆不进候选，调用方要溯源必须显式打开。"""
     mem = _mem(archived=True)
     assert is_retrievable(mem, nss=NSS, now=TODAY, project=None) is False
+
+
+@pytest.mark.parametrize(
+    ("mem_type", "mem_role", "types", "lesson_role", "expected"),
+    [
+        pytest.param("fact", None, None, None, True, id="unfiltered-passes"),
+        pytest.param("decision", None, frozenset({"decision"}), None, True, id="type-matches"),
+        pytest.param("fact", None, frozenset({"decision", "insight"}), None, False, id="type-excluded"),
+        pytest.param("decision", "avoid", None, "avoid", True, id="lesson-role-matches"),
+        pytest.param("decision", None, None, "avoid", False, id="unlabeled-excluded-by-lesson-role"),
+        pytest.param("insight", "lesson", None, "avoid", False, id="wrong-lesson-role-excluded"),
+        pytest.param(
+            "decision", "avoid", frozenset({"decision", "insight"}), "avoid", True, id="type-and-role-match"
+        ),
+        pytest.param(
+            "fact", "avoid", frozenset({"decision"}), "avoid", False, id="role-matches-but-type-excluded"
+        ),
+    ],
+)
+def test_is_retrievable_types_and_lesson_role(
+    mem_type: str,
+    mem_role: str | None,
+    types: frozenset[str] | None,
+    lesson_role: str | None,
+    expected: bool,
+) -> None:
+    mem = _mem(type=mem_type, lesson_role=mem_role)
+    assert (
+        is_retrievable(
+            mem, nss=NSS, now=TODAY, project=None, types=types, lesson_role=lesson_role
+        )
+        is expected
+    )

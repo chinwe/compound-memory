@@ -16,6 +16,7 @@ from .embedding import auto_encoder
 from .extraction import extract, supported_hosts_summary_en
 from .health import append_snapshot, trend
 from .index import atomic_write_text
+from .model import LESSON_ROLES
 from .ops import run_doctor, run_maintain
 from .skill_export import (
     DEFAULT_MIN_CONFIDENCE,
@@ -102,6 +103,8 @@ def cmd_search(args: argparse.Namespace) -> None:
             reader=args.reader,
             project=_caller_project(args),
             explain=args.explain,
+            types=args.types,
+            lesson_role=args.lesson_role,
         )
     )
 
@@ -479,6 +482,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--explain", action="store_true",
                    help="attach per-hit ranking components (ranks, RRF score, prior terms, channel) "
                         "and an evidence summary line to each hit (debugging carrier)")
+    p.add_argument("--type", dest="types", action="append", choices=MEMORY_TYPES, default=None,
+                   help="filter hits by memory type (repeatable; one-hop neighbors are not filtered)")
+    p.add_argument("--lesson-role", choices=LESSON_ROLES, default=None,
+                   help="filter hits by lesson_role (lesson or avoid; excludes unlabeled memories)")
     p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("get")

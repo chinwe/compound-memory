@@ -35,6 +35,8 @@ def is_retrievable(
     now: dt.date | None,
     project: str | None,
     include_archived: bool = False,
+    types: AbstractSet[str] | None = None,
+    lesson_role: str | None = None,
 ) -> bool:
     """一条记忆是否进入检索候选或邻居召回。
 
@@ -57,4 +59,10 @@ def is_retrievable(
         return False
     if mem.ns not in nss:
         return False
-    return in_project_scope(mem.project, project)
+    if not in_project_scope(mem.project, project):
+        return False
+    if types is not None and mem.type not in types:
+        return False
+    if lesson_role is not None and mem.lesson_role != lesson_role:
+        return False
+    return True

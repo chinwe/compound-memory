@@ -11,8 +11,9 @@ from __future__ import annotations
 import datetime as dt
 import math
 import re
+from collections.abc import Collection
 
-from ..model import LESSON_ROLES
+from ..model import LESSON_ROLES, MEMORY_TYPES
 
 # ns / mem_id 的路径组件白名单：两者都被直接拼进存储路径或 rglob 模式，
 # 来自 LLM/宿主输出，格式不设防时 ns='agent-../../x' 可写出存储根、
@@ -127,6 +128,21 @@ def check_lesson_role(lesson_role: str | None) -> None:
         raise ValueError(
             f"lesson_role must be one of {LESSON_ROLES} or omitted, got: {lesson_role!r}"
         )
+
+
+def check_search_types(types: Collection[str] | str | None) -> frozenset[str] | None:
+    """search types 过滤器校验与归一化：接受单个 str 或非空 Collection[str]。"""
+    if types is None:
+        return None
+    items = (types,) if isinstance(types, str) else tuple(types)
+    if not items:
+        raise ValueError(
+            f"types must be non-empty and contain only {MEMORY_TYPES}, got: {types!r}"
+        )
+    for item in items:
+        if item not in MEMORY_TYPES:
+            raise ValueError(f"type must be one of {MEMORY_TYPES}, got: {item!r}")
+    return frozenset(items)
 
 
 def check_project(project: str | None) -> None:

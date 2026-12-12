@@ -24,7 +24,9 @@ from compound_memory.storage import MemoryStore
 from conftest import sandbox_safe_remove
 
 
-def make_mem(seq: int, content: str, archived: bool = False) -> Memory:
+def make_mem(
+    seq: int, content: str, archived: bool = False, lesson_role: str | None = None
+) -> Memory:
     return Memory(
         id=f"20260101_{seq:06d}",
         ns="_shared",
@@ -33,6 +35,7 @@ def make_mem(seq: int, content: str, archived: bool = False) -> Memory:
         created="2026-01-01",
         content=content,
         archived=archived,
+        lesson_role=lesson_role,
     )
 
 
@@ -314,6 +317,7 @@ class TestTokenStatsCache:
         assert entry["ns"] == "_shared" and entry["type"] == "episode"
         assert entry["confidence"] == 0.5 and entry["uses"] == 0
         assert entry["last_used"] is None and entry["valid_until"] is None
+        assert entry["lesson_role"] is None
 
     def test_doc_entries_missing_rel_absent(self, index):
         """不在索引里的 rel（向量路独有召回）不出现——调用方回退 parse。"""
@@ -360,6 +364,35 @@ class TestTokenStatsCache:
         data = json.loads(cache_file(tmp_path).read_text(encoding="utf-8"))
         assert data["v"] == CACHE_VERSION
         assert "project" in idx.doc_entries([rel_of(mem)])[rel_of(mem)]
+
+    def test_legacy_v3_cache_without_lesson_role_rebuilds(self, index, tmp_path: Path):
+        """v3 cache lacking lesson_role is treated as dead and rebuilt to v4."""
+        idx, pairs = index
+        mem = make_mem(1, "redis queue depth", lesson_role="avoid")
+        pairs.append((mem, rel_of(mem)))
+        idx._dir.mkdir(parents=True, exist_ok=True)
+        v3_entry = {
+            "tf": {"redis": 1},
+            "len": 3,
+            "id": mem.id,
+            "ns": mem.ns,
+            "type": mem.type,
+            "source": mem.source,
+            "confidence": mem.confidence,
+            "uses": 0,
+            "created": mem.created,
+            "last_used": None,
+            "valid_until": None,
+            "project": None,
+        }
+        cache_file(tmp_path).write_text(
+            json.dumps({"v": 3, "index": {"redis": [rel_of(mem)]}, "docs": {rel_of(mem): v3_entry}}),
+            encoding="utf-8",
+        )
+        assert idx.candidates(tokenize("redis")) == [rel_of(mem)]
+        data = json.loads(cache_file(tmp_path).read_text(encoding="utf-8"))
+        assert data["v"] == CACHE_VERSION == 4
+        assert idx.doc_entries([rel_of(mem)])[rel_of(mem)]["lesson_role"] == "avoid"
 
     def test_reconcile_updates_prior_only_change(self, index, tmp_path: Path):
         """对账的 diff 基准是整条 entry（tf + 先验）：tokens 不变、uses/last_used
