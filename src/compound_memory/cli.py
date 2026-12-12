@@ -13,7 +13,7 @@ from typing import Any
 
 from . import __version__
 from .embedding import auto_encoder
-from .extraction import extract, supported_hosts_summary_en
+from .extraction import extract, extract_apply, load_extract_candidates, supported_hosts_summary_en
 from .health import append_snapshot, trend
 from .index import atomic_write_text
 from .model import LESSON_ROLES
@@ -286,6 +286,20 @@ def cmd_distill_apply(args: argparse.Namespace) -> None:
 def cmd_extract(args: argparse.Namespace) -> None:
     # 单文件/目录分派在 extraction.extract 内（按内容形态与目录批量统一收口）
     _emit(extract(Path(args.transcript), _open_store(args), since=args.since))
+
+
+def cmd_extract_apply(args: argparse.Namespace) -> None:
+    report = extract_apply(
+        _open_store(args),
+        load_extract_candidates(Path(args.candidates)),
+        source=args.source,
+        ns=args.ns,
+        project=_caller_project(args),
+        dry_run=args.dry_run,
+        include_dups=args.include_dups,
+    )
+    print(report["summary"], file=sys.stderr)
+    _emit(report)
 
 
 def _filter_log_lines(lines: list[str], grep: list[str], exclude: list[str]) -> list[str]:
@@ -725,6 +739,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="only scan session files modified on or after YYYY-MM-DD or Nd (e.g. 7d)",
     )
     p.set_defaults(func=cmd_extract)
+    p = sub.add_parser(
+        "extract-apply",
+        help="explicitly write reviewed extraction candidates via store.write (no LLM, CLI-only)",
+        description="Explicit gated write path for extraction candidates, symmetric with dream-apply. "
+        "Accepts either an extract manifest JSON ({'candidates': [...]}) or a bare JSON list. "
+        "Validates every candidate fail-closed before any write occurs. Skips duplicates already in "
+        "store unless --include-dups is set. --dry-run prints the plan and writes nothing. "
+        "Not an MCP tool. JSON on stdout; a one-line count summary on stderr.",
+    )
+    p.add_argument("--candidates", required=True, help="JSON manifest (last-candidates.json) or candidate list")
+    p.add_argument("--source", required=True, help="writer agent id")
+    p.add_argument("--ns", default="_shared")
+    p.add_argument(
+        "--project",
+        default=None,
+        help="default project scope slug (omitted = global; falls back to $COMPOUND_MEMORY_PROJECT)",
+    )
+    p.add_argument("--dry-run", action="store_true", help="print planned writes and write nothing")
+    p.add_argument("--include-dups", action="store_true", help="also write candidates flagged as already in store")
+    p.set_defaults(func=cmd_extract_apply)
     p = sub.add_parser(
         "health-snapshot",
         help="append today's stats snapshot to health/health.jsonl (ops/timer verb)",

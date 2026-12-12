@@ -44,12 +44,23 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal
+from typing import Any, Literal
 
+from .model import MEMORY_TYPES
 from .scoring import doc_text, tokenize
 from .storage import MemoryStore
+from .storage.validation import (
+    check_content_size,
+    check_key,
+    check_lesson_role,
+    check_ns,
+    check_ns_owner,
+    check_project,
+    resolve_identity,
+)
 
 SuggestedType = Literal["fact", "insight", "decision"]
 LessonRole = Literal["lesson", "avoid"]
@@ -437,16 +448,23 @@ def _match_pattern(sentence: str) -> tuple[str, str] | None:
     return matched.memory_type, matched.signal
 
 
-def _dup_of(store: MemoryStore, quote: str) -> str | None:
-    """库内（仅 _shared）复述标注：查询 token 被单条条目覆盖率最高者达阈值即标注。
+def _dup_of(
+    store: MemoryStore,
+    quote: str,
+    *,
+    ns: str = "_shared",
+    reader: str | None = None,
+    project: str | None = None,
+) -> str | None:
+    """库内复述标注：查询 token 被单条条目覆盖率最高者达阈值即标注。
 
-    私有 ns 无身份不读（访问控制不变量）；覆盖率低于阈值返回 None——漏标由
-    Agent 自行 search 兜底，扫描器不静默吞候选。
+    默认仅扫 _shared（私有 ns 无身份不读，访问控制不变量）；extract_apply
+    传入目标 ns/reader/project 以匹配同作用域已有记忆。
     """
     q_tokens = set(tokenize(quote))
     if not q_tokens:
         return None
-    candidates = store.lexical_candidates(sorted(q_tokens), {"_shared"})
+    candidates = store.lexical_candidates(sorted(q_tokens), {ns}, reader=reader, project=project)
     best_id, best_cov = None, 0.0
     for mem in candidates:
         coverage = len(q_tokens & set(tokenize(doc_text(mem)))) / len(q_tokens)
@@ -830,3 +848,186 @@ def extract_dir(
     )
     summary["sessions"] = sessions
     return summary
+
+
+@dataclass(frozen=True)
+class _ValidatedCandidate:
+    content: str
+    mem_type: str
+    lesson_role: str | None
+    key: str | None
+    project: str | None
+    dup_of: str | None
+
+
+def load_extract_candidates(path: Path) -> list[dict[str, Any]]:
+    """Load candidates from an extract manifest dict ({'candidates': [...]}) or a bare JSON list."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read extract-apply candidates: {path}") from exc
+    try:
+        data: Any = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"extract-apply candidates must be JSON: {exc.msg}") from exc
+    raw_items: Any
+    if isinstance(data, dict):
+        raw_items = data.get("candidates")
+        if not isinstance(raw_items, list):
+            raise ValueError("extract-apply manifest must contain a 'candidates' list")
+    elif isinstance(data, list):
+        raw_items = data
+    else:
+        raise ValueError("extract-apply candidates must be a JSON manifest object or list")
+    items: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_items):
+        if not isinstance(entry, dict):
+            raise ValueError(f"candidate[{idx}] must be a JSON object")
+        items.append(entry)
+    return items
+
+
+def _validate_candidate(
+    idx: int,
+    item: Mapping[str, Any],
+    default_project: str | None,
+) -> _ValidatedCandidate:
+    if not isinstance(item, Mapping):
+        raise ValueError(f"candidate[{idx}] must be a mapping")
+
+    raw_content = item["content"] if "content" in item and item["content"] is not None else item.get("quote")
+    if not isinstance(raw_content, str) or not raw_content.strip():
+        raise ValueError(f"candidate[{idx}] must provide non-empty string 'content' or 'quote'")
+    content = raw_content.strip()
+    check_content_size(content)
+
+    raw_type = item["type"] if "type" in item and item["type"] is not None else item.get("suggested_type")
+    if not isinstance(raw_type, str) or raw_type not in MEMORY_TYPES:
+        raise ValueError(f"candidate[{idx}] type must be one of {MEMORY_TYPES}, got: {raw_type!r}")
+
+    raw_role = item["lesson_role"] if "lesson_role" in item else item.get("suggested_lesson_role")
+    if raw_role is not None and not isinstance(raw_role, str):
+        raise ValueError(f"candidate[{idx}] lesson_role must be a string or None, got: {raw_role!r}")
+    check_lesson_role(raw_role)
+
+    raw_key = item.get("key")
+    if raw_key is not None and not isinstance(raw_key, str):
+        raise ValueError(f"candidate[{idx}] key must be a string or None, got: {raw_key!r}")
+    if raw_key == "":
+        raise ValueError(f"candidate[{idx}] key must not be an empty string")
+    check_key(raw_key)
+
+    raw_project = item["project"] if "project" in item and item["project"] is not None else default_project
+    if raw_project is not None and not isinstance(raw_project, str):
+        raise ValueError(f"candidate[{idx}] project must be a string or None, got: {raw_project!r}")
+    check_project(raw_project)
+
+    raw_dup = item.get("dup_of") or item.get("likely_dup_of")
+    if isinstance(raw_dup, str):
+        dup_of: str | None = raw_dup.strip() or None
+    elif raw_dup:
+        dup_of = str(raw_dup)
+    else:
+        dup_of = None
+
+    return _ValidatedCandidate(
+        content=content,
+        mem_type=raw_type,
+        lesson_role=raw_role,
+        key=raw_key,
+        project=raw_project,
+        dup_of=dup_of,
+    )
+
+
+def extract_apply(
+    store: MemoryStore,
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    source: str,
+    ns: str = "_shared",
+    project: str | None = None,
+    dry_run: bool = False,
+    include_dups: bool = False,
+) -> dict[str, Any]:
+    """Explicit gated write path for extraction candidates (no LLM, CLI-only)."""
+    check_ns(ns)
+    check_project(project)
+    resolved_source = resolve_identity(source, "source", store.agent_id)
+    if not isinstance(resolved_source, str) or not resolved_source.strip():
+        raise ValueError("extract-apply requires a non-empty source")
+    check_ns_owner(ns, resolved_source, role="source")
+
+    validated = [_validate_candidate(i, item, project) for i, item in enumerate(candidates)]
+
+    planned: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    admitted: list[_ValidatedCandidate] = []
+    for cand in validated:
+        dup_id: str | None = None
+        if not include_dups:
+            dup_id = cand.dup_of or _dup_of(store, cand.content, ns=ns, reader=resolved_source, project=cand.project)
+        if dup_id is not None:
+            skipped.append(
+                {
+                    "type": cand.mem_type,
+                    "content": cand.content,
+                    "key": cand.key,
+                    "project": cand.project,
+                    "lesson_role": cand.lesson_role,
+                    "reason": "already-in-store",
+                    "dup_of": dup_id,
+                }
+            )
+            continue
+        admitted.append(cand)
+        planned.append(
+            {
+                "type": cand.mem_type,
+                "content": cand.content,
+                "key": cand.key,
+                "project": cand.project,
+                "lesson_role": cand.lesson_role,
+            }
+        )
+
+    applied: list[dict[str, Any]] = []
+    if not dry_run:
+        for cand in admitted:
+            res = store.write(
+                content=cand.content,
+                type=cand.mem_type,
+                source=resolved_source,
+                ns=ns,
+                key=cand.key,
+                project=cand.project,
+                lesson_role=cand.lesson_role,
+            )
+            applied.append(
+                {
+                    "id": res["id"],
+                    "type": res["type"],
+                    "content": res["content"],
+                    "key": res["key"],
+                    "project": res["project"],
+                    "lesson_role": res["lesson_role"],
+                    "conflict": bool(res.get("conflict", False)),
+                }
+            )
+        conflicts = sum(1 for row in applied if row["conflict"])
+        summary = (
+            f"extract-apply ns={ns}: applied={len(applied)} "
+            f"skipped={len(skipped)} conflicts={conflicts}"
+        )
+    else:
+        summary = f"extract-apply ns={ns} dry-run: planned={len(planned)} skipped={len(skipped)}"
+
+    return {
+        "dry_run": dry_run,
+        "ns": ns,
+        "source": resolved_source,
+        "planned": planned,
+        "applied": applied,
+        "skipped": skipped,
+        "summary": summary,
+    }
