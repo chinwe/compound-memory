@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.5.13 - 2026-12-12
+
+- `skill-export` replaces `if target == ...` branching with an `ExportTargetSpec` registry (`TARGET_REGISTRY` / `SUPPORTED_TARGETS`), adding `claude-project` (`<workspace>/.claude/skills/<key>/SKILL.md`) and `claude-user` (`~/.claude/skills/<key>/SKILL.md`) alongside `cursor-project`, `cursor-user`, and `dir`. Allowed host parent directories in `_refusal` are derived from `TARGET_REGISTRY`, keeping canonical `skills/compound-memory/SKILL.md` blocked while allowing `.claude/skills/compound-memory/SKILL.md`. Adds read-only `inspect_export_drift` and CLI `skill-export-status` classifying `<target_root>/*/SKILL.md` as `in_sync`, `outdated`, `stale_source`, or `foreign` without writing or deleting host files. Enables strict `mypy` for `compound_memory.skill_export`. No new MCP tool (#125).
+- Extracts `run_doctor` and `run_maintain` orchestration from `cli.py` into `src/compound_memory/ops.py` with frozen `DoctorResult` and `MaintainResult` dataclasses while preserving CLI stdout JSON, stderr diagnostics, exit codes, and `MemoryStore` public signatures. Enables per-module strict `mypy` for `ops`, `model`, `scoring`, `storage.locking`, and `storage.files` (#126).
+- Scopes the `onnxruntime==1.19.2` pin in the `vec` extra to macOS x64 and relaxes other platforms to `>=1.19.2` so Linux, Windows, and Apple Silicon resolve current wheels without dependency conflicts (#124).
+- Bumps `onnxruntime` dev dependency to `1.31.1` (#122).
+- WorkBuddy/CodeBuddy and ZCode marketplace plugins bumped to 0.1.5 for compound-memory 0.5.13 alignment. Outside the PyPI sdist and wheel.
+- Claude Code marketplace plugin bumped to 0.1.6 so marketplace clients refresh against compound-memory 0.5.13. The bundled skill stays the thin wrapper, and deep rules stay at the canonical skill URL. Outside the PyPI sdist and wheel.
+
 ## 0.5.12 - 2026-10-29
 
 - `distill-plan` and `dream` attach `target_type: skill` only on rows whose `suggested_action` is `promote` (an episode with `uses >= 5` inside the existing activity window). If an active skill in the same namespace already uses that episode's key, the row becomes `review` and omits `target_type`. `dream-apply` skips a `promotion_candidate` action with `type=skill` when that submitted key already names an active skill, and does not call `distill-apply`. `dream --propose` still writes merge packs only and does not fill in skill step text. `TYPE_SPEC.skill` weight is now `0.9` (same band as fact) and `key_conflicts` is true; `ttl_days` stays unset and `tau_days` stays 365. No new MCP tool and no `maintain --propose` (ADR-0013, `docs/adr/0013-maintain-extract-skill.md`) (#117).
