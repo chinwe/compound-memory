@@ -33,8 +33,14 @@ compound-memory-server = "compound_memory.server:main"
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "mypy>=1.10", "types-PyYAML>=6", "sqlite-vec>=0.1.9"]
 # 向量召回路（可选）：未安装时 search 自动降级纯词面（检索降级不报错）。
-# onnxruntime 钉 1.19.2：macOS x64 可装的最新版（1.20+ 的 wheel 标签要求 macOS 13+）
-vec = ["onnxruntime==1.31.1", "tokenizers>=0.20", "numpy>=1.26", "sqlite-vec>=0.1.9"]
+# macOS x64 钉 1.19.2（1.20+ 要求 macOS 13+，1.25+ 仅 arm64）；其余平台用下限避免精确锁版冲突
+vec = [
+    "onnxruntime==1.19.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "onnxruntime>=1.19.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "tokenizers>=0.20",
+    "numpy>=1.26",
+    "sqlite-vec>=0.1.9",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
