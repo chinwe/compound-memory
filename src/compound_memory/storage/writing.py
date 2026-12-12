@@ -14,10 +14,11 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import asdict
-from typing import Any, Protocol, overload
+from typing import Any, Protocol
 
 from ..model import MEMORY_TYPES, TTL_DAYS, TYPE_SPEC, Memory
 from ..review_queue import ReviewQueue
+from ._deps import IdentityResolveDeps
 from .validation import (
     check_confidence,
     check_content_size,
@@ -28,14 +29,12 @@ from .validation import (
 )
 
 
-class WritingDeps(Protocol):
+class WritingDeps(IdentityResolveDeps, Protocol):
     """write 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
-    _resolve_identity 镜像 facade 的 overload 对（mypy 结构匹配要求同构，
-    同 ReviewDeps 的理由）；_write_new/_write_result 镜像 facade 薄委托签名
-    ——write 经 store 属性查找回跳，与 tests 直呼 store._write_new 同缝。
-    _write_result 在 facade 是 staticmethod，经实例属性查找调用（同
-    SearchDeps.parse 的形态）。
+    _write_new/_write_result 镜像 facade 薄委托签名——write 经 store 属性查找回跳，
+    与 tests 直呼 store._write_new 同缝。_write_result 在 facade 是 staticmethod，
+    经实例属性查找调用（同 SearchDeps.parse 的形态）。
     """
 
     _review_queue: ReviewQueue
@@ -67,12 +66,6 @@ class WritingDeps(Protocol):
         lesson_role: str | None = None,
     ) -> tuple[Memory, Memory | None]: ...
     def _write_result(self, mem: Memory, conflict_with: Memory | None) -> dict[str, Any]: ...
-
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
 
 
 def write(

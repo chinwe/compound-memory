@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Protocol
 
 from ..model import Memory
 from ..scoring import age_days, is_expired
+from ._deps import ScanDeps
 from .validation import attestation_status
 
 # stats 健康度桶（#8：固定边界保证跨期可比，恒输出全桶）——
@@ -54,7 +55,7 @@ def _within_days(date_str: str, days: int, now: dt.date) -> bool:
     return age is not None and 0 <= age <= days
 
 
-class StatsDeps(Protocol):
+class StatsDeps(ScanDeps, Protocol):
     """stats 实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。"""
 
     ns_root: Path
@@ -62,7 +63,6 @@ class StatsDeps(Protocol):
     agent_id: str | None
     _clock: Callable[[], dt.date]
 
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
     def review_queue(self) -> list[str]: ...
     def retrieval_status(self) -> dict[str, Any]: ...
 

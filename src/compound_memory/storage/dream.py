@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol, overload
+from typing import Any, Callable, Protocol
 
 from ..model import (
     EVIDENCE_CONTRADICTION_COUNT,
@@ -45,6 +45,7 @@ from ..model import (
 )
 from ..review_queue import ReviewQueue
 from ..scoring import is_expired, recency_age, tokenize
+from ._deps import IdentityGateDeps, ScanDeps
 from .distill import blocking_skill_keys, key_duplicate_population
 from .lifecycle import is_decay_candidate
 from .validation import check_content_size, check_key
@@ -76,7 +77,7 @@ REASON_ACTIVE_SKILL = "active skill already exists for this key"
 _ACTION_FIELDS = frozenset({"content", "type", "source_ids", "key", "confidence", "promote"})
 
 
-class DreamDeps(Protocol):
+class DreamDeps(IdentityGateDeps, ScanDeps, Protocol):
     """dream 实际触碰的 store 面（窄 Deps）。
 
     回跳 distill_plan / stats 经 store 实例属性（打桩缝）。写动词不在这张
@@ -87,9 +88,6 @@ class DreamDeps(Protocol):
     archive_root: Path
     _clock: Callable[[], dt.date]
 
-    def _check_ns(self, ns: str) -> None: ...
-    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
     def stats(self) -> dict[str, Any]: ...
     def distill_plan(
         self,
@@ -100,14 +98,8 @@ class DreamDeps(Protocol):
         reader: str | None = None,
     ) -> dict[str, Any]: ...
 
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
 
-
-class ProposeDeps(Protocol):
+class ProposeDeps(IdentityGateDeps, ScanDeps, Protocol):
     """dream_proposals 实际触碰的 store 面。没有写动词，也不写 proposals 文件。
 
     _review_queue 用 ReviewQueue 本体而不是更窄的 Protocol：mypy 对可变属性
@@ -118,18 +110,8 @@ class ProposeDeps(Protocol):
     _clock: Callable[[], dt.date]
     _review_queue: ReviewQueue
 
-    def _check_ns(self, ns: str) -> None: ...
-    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
 
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
-
-
-class DreamApplyDeps(Protocol):
+class DreamApplyDeps(IdentityGateDeps, ScanDeps, Protocol):
     """dream_apply 实际触碰的 store 面。
 
     唯一写动词是 distill_apply（经实例属性查找，测试可打桩）。没有
@@ -141,9 +123,6 @@ class DreamApplyDeps(Protocol):
     ns_root: Path
     _clock: Callable[[], dt.date]
 
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
-    def _check_ns(self, ns: str) -> None: ...
-    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
     def stats(self) -> dict[str, Any]: ...
     def distill_plan(
         self,
@@ -163,12 +142,6 @@ class DreamApplyDeps(Protocol):
         key: str | None = None,
         confidence: float | None = None,
     ) -> dict[str, Any]: ...
-
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
 
 
 def _decay_signals(store: DreamDeps, ns: str) -> dict[str, int]:
