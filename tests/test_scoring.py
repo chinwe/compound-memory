@@ -420,3 +420,62 @@ class TestExpiredByDate:
         )
         assert len(calls) == 5 == len(hits)
         assert all(h["content"] == f"c:{h['id']}" for h in hits)
+
+
+class TestLexicalNoiseFloor:
+    """Single-channel lexical noise floor for long queries with a single weak token match."""
+
+    def test_long_query_single_weak_match_filtered(self) -> None:
+        # 6 docs all share "alpha" so idf("alpha") is low and sim < 0.20 for a 4-token query.
+        cands = [make_mem(i, f"alpha filler{i} pad{i} extra{i}") for i in range(1, 7)]
+        hits = rank("alpha beta gamma delta", cands, now=NOW, top_k=10)
+        assert hits == []
+
+    def test_short_query_single_weak_match_not_filtered(self) -> None:
+        cands = [make_mem(i, f"alpha filler{i} pad{i} extra{i}") for i in range(1, 7)]
+        hits = rank("alpha beta gamma", cands, now=NOW, top_k=10)
+        assert len(hits) == 6
+        assert all(h["similarity"] < 0.20 for h in hits)
+
+    def test_long_query_two_unique_matches_not_filtered_even_low_sim(self) -> None:
+        target = make_mem(1, "alpha beta pad1 pad2 pad3 pad4 pad5 pad6")
+        fillers = [make_mem(i, f"alpha pad{i}") for i in range(2, 7)] + [
+            make_mem(i, f"beta pad{i}") for i in range(7, 12)
+        ]
+        query = "alpha beta t3 t4 t5 t6 t7 t8 t9 t10"
+        hits = rank(query, [target, *fillers], now=NOW, top_k=10)
+        assert [h["id"] for h in hits] == [target.id]
+        assert hits[0]["similarity"] < 0.20
+
+    def test_long_query_single_strong_match_not_filtered(self) -> None:
+        target = make_mem(1, "rare rare")
+        others = [make_mem(i, f"unrelated{i} body{i}") for i in range(2, 12)]
+        hits = rank("rare beta gamma delta", [target, *others], now=NOW, top_k=5)
+        assert [h["id"] for h in hits] == [target.id]
+        assert hits[0]["similarity"] >= 0.20
+
+    def test_explain_lexical_rank_contiguous_without_filtered_noise(self) -> None:
+        # noise matches only "epsilon" with higher BM25 than weak_two (which matches two common tokens).
+        strong = make_mem(1, "alpha beta gamma delta")
+        noise = make_mem(2, "epsilon pad1 pad2")
+        weak_two = make_mem(3, "alpha beta pad1 pad2 pad3 pad4 pad5 pad6")
+        fillers = (
+            [make_mem(i, f"alpha filler{i}") for i in range(4, 9)]
+            + [make_mem(i, f"beta filler{i}") for i in range(9, 14)]
+            + [make_mem(14, "epsilon filler14"), make_mem(15, "epsilon filler15")]
+        )
+        cands = [strong, noise, weak_two, *fillers]
+        query = "alpha beta gamma delta epsilon t6 t7 t8 t9 t10"
+
+        hits = rank(query, cands, now=NOW, top_k=10, explain=True)
+        assert {h["id"] for h in hits} == {strong.id, weak_two.id}
+        by_id = {h["id"]: h for h in hits}
+        assert by_id[strong.id]["explain"]["lexical_rank"] == 1
+        assert by_id[weak_two.id]["explain"]["lexical_rank"] == 2
+        for h in hits:
+            assert sum(h["explain"]["terms"].values()) == pytest.approx(h["score"], abs=1e-3)
+
+    def test_dual_channel_rrf_not_filtered_by_lexical_noise_floor(self) -> None:
+        cands = [make_mem(i, f"alpha filler{i} pad{i} extra{i}") for i in range(1, 7)]
+        hits = rank("alpha beta gamma delta", cands, now=NOW, top_k=10, vec_sims={cands[0].id: 0.8})
+        assert len(hits) == 6

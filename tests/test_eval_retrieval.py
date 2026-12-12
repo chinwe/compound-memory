@@ -293,19 +293,32 @@ class TestSweepAndVectorFallback:
 
         orig_weights = (scoring.W_SIM, scoring.W_CONF, scoring.W_RECENCY, scoring.W_TYPE)
         orig_bm25 = scoring.bm25_scores_from_stats
+        orig_noise_min_sim = scoring.LEXICAL_NOISE_MIN_SIM
 
         sweep_rows = eval_mod.run_sweep(_minimal_valid_suite())
-        assert len(sweep_rows) >= 5
+        assert len(sweep_rows) >= 6
+        assert any(r["name"] == "no_noise_floor" for r in sweep_rows)
         assert (scoring.W_SIM, scoring.W_CONF, scoring.W_RECENCY, scoring.W_TYPE) == orig_weights
         assert scoring.bm25_scores_from_stats is orig_bm25
+        assert scoring.LEXICAL_NOISE_MIN_SIM == orig_noise_min_sim
 
         with pytest.raises(RuntimeError, match="boom"):
-            with eval_mod.override_scoring(w_sim=1.0, w_conf=0.0, w_recency=0.0, w_type=0.0, k1=1.2, b=0.5):
+            with eval_mod.override_scoring(
+                w_sim=1.0,
+                w_conf=0.0,
+                w_recency=0.0,
+                w_type=0.0,
+                k1=1.2,
+                b=0.5,
+                lexical_noise_min_sim=0.0,
+            ):
                 assert scoring.W_SIM == 1.0
+                assert scoring.LEXICAL_NOISE_MIN_SIM == 0.0
                 raise RuntimeError("boom")
 
         assert (scoring.W_SIM, scoring.W_CONF, scoring.W_RECENCY, scoring.W_TYPE) == orig_weights
         assert scoring.bm25_scores_from_stats is orig_bm25
+        assert scoring.LEXICAL_NOISE_MIN_SIM == orig_noise_min_sim
 
     def test_vector_flag_skips_gracefully_without_model_cache(
         self,
