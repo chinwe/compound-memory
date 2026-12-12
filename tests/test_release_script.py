@@ -6,10 +6,12 @@ import json
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_SCRIPT = REPO_ROOT / "scripts" / "release.py"
+CURRENT_VERSION = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
 def _run_release(*args: str, repo_root: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -32,11 +34,11 @@ def _copy_release_fixture(dst: Path) -> Path:
 
 
 def test_check_current_repo_passes() -> None:
-    proc = _run_release("check", "--version", "0.5.13", "--allow-dirty", "--skip-checks", "--json")
+    proc = _run_release("check", "--version", CURRENT_VERSION, "--allow-dirty", "--skip-checks", "--json")
     assert proc.returncode == 0, proc.stderr or proc.stdout
     payload = json.loads(proc.stdout)
     assert payload["ok"] is True
-    assert payload["version"] == "0.5.13"
+    assert payload["version"] == CURRENT_VERSION
     assert payload["failed"] == []
 
 
@@ -53,9 +55,11 @@ def test_check_fails_on_version_mismatch_and_missing_changelog(tmp_path: Path) -
     assert "server_json_version" in mismatch_data["failed"]
     assert "changelog" in mismatch_data["failed"]
 
-    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.5.13 - 2026-12-12\n\n", encoding="utf-8")
+    (repo / "CHANGELOG.md").write_text(
+        f"# Changelog\n\n## Unreleased\n\n## {CURRENT_VERSION} - 2026-12-12\n\n", encoding="utf-8"
+    )
     empty_changelog = _run_release(
-        "check", "--version", "0.5.13", "--allow-dirty", "--skip-checks", "--json", repo_root=repo
+        "check", "--version", CURRENT_VERSION, "--allow-dirty", "--skip-checks", "--json", repo_root=repo
     )
     assert empty_changelog.returncode == 1
     empty_data = json.loads(empty_changelog.stdout)
@@ -79,11 +83,11 @@ def test_bump_dry_run_has_zero_disk_mutations(tmp_path: Path) -> None:
     proc = _run_release(
         "bump",
         "--version",
-        "0.5.14",
+        "9.9.0",
         "--claude-version",
-        "0.1.7",
+        "9.1.0",
         "--workbuddy-version",
-        "0.1.6",
+        "9.2.0",
         "--date",
         "2026-12-15",
         "--dry-run",
@@ -115,11 +119,11 @@ def test_bump_updates_manifests_and_is_idempotent(tmp_path: Path) -> None:
     first = _run_release(
         "bump",
         "--version",
-        "0.5.14",
+        "9.9.0",
         "--claude-version",
-        "0.1.7",
+        "9.1.0",
         "--workbuddy-version",
-        "0.1.6",
+        "9.2.0",
         "--date",
         "2026-12-15",
         "--no-lock",
@@ -132,8 +136,8 @@ def test_bump_updates_manifests_and_is_idempotent(tmp_path: Path) -> None:
     assert first_data["validate_plugins"]["ok"] is True
 
     server_data = json.loads((repo / "server.json").read_text(encoding="utf-8"))
-    assert server_data["version"] == "0.5.14"
-    assert all(p["version"] == "0.5.14" for p in server_data["packages"])
+    assert server_data["version"] == "9.9.0"
+    assert all(p["version"] == "9.9.0" for p in server_data["packages"])
 
     claude_manifest = json.loads(
         (repo / "integrations" / "claude" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
@@ -144,23 +148,23 @@ def test_bump_updates_manifests_and_is_idempotent(tmp_path: Path) -> None:
     zcode_manifest = json.loads(
         (repo / "integrations" / "zcode" / ".zcode-plugin" / "plugin.json").read_text(encoding="utf-8")
     )
-    assert claude_manifest["version"] == "0.1.7"
-    assert wb_manifest["version"] == "0.1.6"
-    assert zcode_manifest["version"] == "0.1.6"
+    assert claude_manifest["version"] == "9.1.0"
+    assert wb_manifest["version"] == "9.2.0"
+    assert zcode_manifest["version"] == "9.2.0"
 
     check_after = _run_release(
-        "check", "--version", "0.5.14", "--allow-dirty", "--skip-checks", "--json", repo_root=repo
+        "check", "--version", "9.9.0", "--allow-dirty", "--skip-checks", "--json", repo_root=repo
     )
     assert check_after.returncode == 0, check_after.stdout
 
     second = _run_release(
         "bump",
         "--version",
-        "0.5.14",
+        "9.9.0",
         "--claude-version",
-        "0.1.7",
+        "9.1.0",
         "--workbuddy-version",
-        "0.1.6",
+        "9.2.0",
         "--date",
         "2026-12-15",
         "--no-lock",
