@@ -21,7 +21,7 @@ import re
 from contextlib import AbstractContextManager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol, overload
+from typing import Any, Callable, Protocol
 
 from ..model import (
     EVIDENCE_CONTRADICTION_COUNT,
@@ -36,6 +36,7 @@ from ..model import (
 )
 from ..review_queue import ReviewQueue
 from ..scoring import recency_age
+from ._deps import IdentityResolveDeps, ScanDeps
 
 # 归档/置信度阈值（lifecycle 单一定义点，storage.lifecycle 是唯一导入路径）：
 # ARCHIVE_USES_THRESHOLD 是衰减扫描的归档存活线（uses 达线免归档）；
@@ -78,10 +79,9 @@ def _clean_reason(reason: str | None) -> str | None:
     return text[:FORGET_REASON_MAX_CHARS] or None
 
 
-class LifecycleDeps(Protocol):
+class LifecycleDeps(IdentityResolveDeps, ScanDeps, Protocol):
     """lifecycle 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
-    _resolve_identity 镜像 facade 的 overload 对（同 ReviewDeps 的理由）；
     _archive/_move_to_active 镜像 facade 薄委托签名——feedback/revive/
     decay_sweep 经 store 属性查找回跳，与 review/distill 的 Deps 同缝。
     _review_queue 供 feedback 做冻结判定（ADR-0007：队列存在该记忆的未裁决
@@ -98,7 +98,6 @@ class LifecycleDeps(Protocol):
     def _write_lock(self) -> AbstractContextManager[None]: ...
     def find(self, mem_id: str) -> Memory | None: ...
     def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
     def _save(self, mem: Memory) -> None: ...
     def _sync_indexes(self, mem: Memory, rel_path: str) -> None: ...
     def _active_rel(self, mem: Memory) -> str: ...
@@ -107,12 +106,6 @@ class LifecycleDeps(Protocol):
     def _archive(self, mem: Memory) -> None: ...
     def _move_to_active(self, mem: Memory) -> None: ...
     def _commit(self, message: str) -> None: ...
-
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
 
 
 def _bump_failure_count(ev: dict[str, Any]) -> None:

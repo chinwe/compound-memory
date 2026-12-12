@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol, overload
+from typing import Any, Callable, Iterator, Protocol
 
 from ..index import Index
 from ..liveness import ScanWindow
@@ -33,6 +33,7 @@ from ..model import (
 )
 from ..scoring import DocStats, rank, tokenize
 from ..vector_index import VectorIndex
+from ._deps import IdentityGateDeps
 from .validation import check_project
 from .visibility import is_retrievable
 
@@ -43,10 +44,9 @@ logger = logging.getLogger(__name__)
 VEC_POOL = 16
 
 
-class SearchDeps(Protocol):
+class SearchDeps(IdentityGateDeps, Protocol):
     """search 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
-    _resolve_identity 镜像 facade 的 overload 对（同 ReviewDeps 的理由）。
     parse 是 staticmethod，经实例属性查找调用（store.parse(path)）。
     """
 
@@ -59,14 +59,6 @@ class SearchDeps(Protocol):
 
     def parse(self, path: Path) -> Memory: ...
     def find(self, mem_id: str) -> Memory | None: ...
-    def _check_ns(self, ns: str) -> None: ...
-    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
-
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
 
 
 def search(

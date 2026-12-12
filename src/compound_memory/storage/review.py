@@ -14,18 +14,17 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Iterator, Protocol, overload
+from typing import Any, Protocol
 
 from ..model import Memory
 from ..review_queue import ReviewQueue
+from ._deps import IdentityResolveDeps, ScanDeps
 from .lifecycle import fold_failure
 
 
-class ReviewDeps(Protocol):
+class ReviewDeps(IdentityResolveDeps, ScanDeps, Protocol):
     """review 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
-    _resolve_identity 镜像 facade 的 overload 对（mypy 结构匹配要求同构；
-    调用点语义与 facade 内直调逐位一致：str 入 str 出、None 入可能 None 出）。
     _save/_sync_indexes/_active_rel 供 uphold 折算落盘（折算改 conf/failure_count，
     与归档同款索引收口）。
     """
@@ -33,7 +32,6 @@ class ReviewDeps(Protocol):
     ns_root: Path
     _review_queue: ReviewQueue
 
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
     def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
     def _write_lock(self) -> AbstractContextManager[None]: ...
     def find(self, mem_id: str) -> Memory | None: ...
@@ -42,12 +40,6 @@ class ReviewDeps(Protocol):
     def _active_rel(self, mem: Memory) -> str: ...
     def _archive(self, mem: Memory) -> None: ...
     def _commit(self, message: str) -> None: ...
-
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
 
 
 def find_by_key(store: ReviewDeps, ns: str, mtype: str, key: str, exclude_content: str) -> Memory | None:

@@ -13,15 +13,16 @@ scan 的共享协议（#41）：读动词内两份缓存各自对账共用一遍
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterator, Protocol
+from typing import Any, Protocol
 
 from ..index import Index
 from ..liveness import ScanWindow
 from ..model import Memory
 from ..vector_index import VectorIndex
+from ._deps import ScanDeps
 
 
-class IndexingDeps(Protocol):
+class IndexingDeps(ScanDeps, Protocol):
     """indexing 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。"""
 
     root: Path
@@ -29,8 +30,6 @@ class IndexingDeps(Protocol):
     index: Index
     vector_index: VectorIndex
     _scan_window: ScanWindow
-
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
 
 
 def sync_indexes(store: IndexingDeps, mem: Memory, rel_path: str) -> None:

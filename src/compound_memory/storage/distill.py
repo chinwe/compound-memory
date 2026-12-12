@@ -27,10 +27,11 @@ from __future__ import annotations
 import datetime as dt
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Protocol, overload
+from typing import Any, Callable, Protocol
 
 from ..model import EVIDENCE_CONTRADICTION_COUNT, EVIDENCE_FAILURE_COUNT, Memory, evidence_view, zero_evidence
 from ..scoring import doc_text, dup_similarity_matrix, is_expired, recency_age
+from ._deps import IdentityGateDeps, ScanDeps
 from .locking import _Batch
 
 # 蒸馏信号阈值（distill-plan 单一定义点；CLI --help 文本由这两个常量生成，不会漂移）：
@@ -61,10 +62,9 @@ _SIGNAL_CONTRADICTION_COUNT = "contradiction_count"
 _SIGNAL_CONTRADICTS = "contradicts"
 
 
-class DistillDeps(Protocol):
+class DistillDeps(IdentityGateDeps, ScanDeps, Protocol):
     """distill 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
-    _resolve_identity 镜像 facade 的 overload 对（同 ReviewDeps 的理由）；
     write 镜像 facade 完整签名（mypy 结构匹配按位置参数对齐，签名必须同构，
     distill_apply 只用其中 keyword 子集）。
     """
@@ -72,9 +72,6 @@ class DistillDeps(Protocol):
     ns_root: Path
     _clock: Callable[[], dt.date]
 
-    def _check_ns(self, ns: str) -> None: ...
-    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
     def find(self, mem_id: str) -> Memory | None: ...
     def write(
         self,
@@ -97,12 +94,6 @@ class DistillDeps(Protocol):
 
     def batch(self, message: str | None = None) -> AbstractContextManager[_Batch]: ...
 
-    @overload
-    def _resolve_identity(self, value: str, role: str) -> str: ...
-    @overload
-    def _resolve_identity(self, value: None, role: str) -> str | None: ...
-    def _resolve_identity(self, value: str | None, role: str) -> str | None: ...
-
 
 def _candidate_suggested_action(
     *,
@@ -124,13 +115,11 @@ def _candidate_suggested_action(
     return None
 
 
-class PopulationDeps(Protocol):
+class PopulationDeps(ScanDeps, Protocol):
     """key_duplicates 人口所需的窄面。DistillDeps 与 dream-apply 的 store 都满足。"""
 
     ns_root: Path
     _clock: Callable[[], dt.date]
-
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
 
 
 def key_duplicate_population(store: PopulationDeps, ns: str) -> list[Memory]:
