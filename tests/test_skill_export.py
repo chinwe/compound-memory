@@ -605,6 +605,66 @@ def test_dream_report_has_no_export_side_effect(store: MemoryStore):
     assert not (store.root / "distill" / "dream-proposals.json").exists()
 
 
+
+def test_claude_targets_resolution_export_idempotency_and_canonical_refusal(
+    store: MemoryStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    written = _write_skill(store, "claude steps", key="claude-skill")
+    canonical = _write_skill(store, "canonical name", key="compound-memory")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setattr(skill_export, "claude_user_skills_root", lambda: home / ".claude" / "skills")
+
+    resolved_project = skill_export.resolve_target("claude-project", workspace=str(workspace))
+    assert resolved_project == skill_export.ResolvedTarget(
+        name="claude-project", root=workspace / ".claude" / "skills",
+    )
+    assert skill_export.resolve_target_root("claude-project", str(workspace), None) == resolved_project.root
+
+    resolved_user = skill_export.resolve_target("claude-user")
+    assert resolved_user == skill_export.ResolvedTarget(
+        name="claude-user", root=home / ".claude" / "skills",
+    )
+    assert skill_export.resolve_target_root("claude-user", None, None) == resolved_user.root
+
+    with pytest.raises(ValueError, match="claude-project requires"):
+        skill_export.resolve_target("claude-project")
+    with pytest.raises(ValueError, match="claude-project does not take --out"):
+        skill_export.resolve_target("claude-project", workspace=str(workspace), out=str(tmp_path))
+    with pytest.raises(ValueError, match="claude-user does not take"):
+        skill_export.resolve_target("claude-user", workspace=str(workspace))
+    with pytest.raises(ValueError, match="claude-user does not take"):
+        skill_export.resolve_target("claude-user", out=str(tmp_path))
+
+    items = _items(tmp_path, [
+        {"id": written["id"], "description": "when running in claude"},
+        {"id": canonical["id"], "description": "host copy under .claude"},
+    ])
+    first_proj = skill_export.apply_export(store, items, target="claude-project", workspace=str(workspace))
+    assert [row["action"] for row in first_proj["results"]] == ["create", "create"]
+    assert (workspace / ".claude" / "skills" / "claude-skill" / "SKILL.md").is_file()
+    assert (workspace / ".claude" / "skills" / "compound-memory" / "SKILL.md").is_file()
+
+    second_proj = skill_export.apply_export(store, items, target="claude-project", workspace=str(workspace))
+    assert [row["action"] for row in second_proj["results"]] == ["unchanged", "unchanged"]
+
+    first_user = skill_export.apply_export(store, items, target="claude-user")
+    assert [row["action"] for row in first_user["results"]] == ["create", "create"]
+    assert (home / ".claude" / "skills" / "claude-skill" / "SKILL.md").is_file()
+    assert (home / ".claude" / "skills" / "compound-memory" / "SKILL.md").is_file()
+
+    second_user = skill_export.apply_export(store, items, target="claude-user")
+    assert [row["action"] for row in second_user["results"]] == ["unchanged", "unchanged"]
+
+    skills_root = tmp_path / "repo" / "skills"
+    skills_root.mkdir(parents=True)
+    canon_items = _items(tmp_path, [{"id": canonical["id"], "description": "canonical still refused"}])
+    with pytest.raises(ValueError, match="canonical"):
+        skill_export.apply_export(store, canon_items, target="dir", out=str(skills_root))
+    assert not (skills_root / "compound-memory" / "SKILL.md").exists()
+
+
 def _tree_bytes(root: Path) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     for base in (root / "namespaces", root / "archive"):

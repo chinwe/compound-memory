@@ -21,8 +21,10 @@ import datetime as dt
 import hashlib
 import json
 import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Protocol
+from typing import Any, Literal, Protocol
 
 import yaml
 
@@ -39,8 +41,6 @@ DEFAULT_MIN_CONFIDENCE = 0.5
 
 # 见模块 docstring：Cursor 文档没有更小上限，Agent Skills 规范与 ADR 同为 1024。
 MAX_DESCRIPTION_CHARS = 1024
-
-_TARGETS = ("cursor-project", "cursor-user", "dir")
 
 # 第一遍跳过原因，顺序即优先级（一条记忆只给一个）。key_not_unique 是第二遍。
 _SKIP_PRIORITY = (
@@ -92,9 +92,118 @@ class _ExportStore(Protocol):
     def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
 
 
+TargetScope = Literal["project", "user", "explicit"]
+
+
+@dataclass(frozen=True)
+class ExportTargetSpec:
+    name: str
+    scope: TargetScope
+    host_parent: str | None
+    resolve_root: Callable[[str | None, str | None], Path]
+
+
+@dataclass(frozen=True)
+class ResolvedTarget:
+    name: str
+    root: Path
+
+
 def cursor_user_skills_root() -> Path:
     """Cursor 用户 skill 目录。不是 ~/.cursor/skills-cursor（那是 Cursor 自带 skill）。"""
     return Path.home() / ".cursor" / "skills"
+
+
+def claude_user_skills_root() -> Path:
+    """Claude Code 用户 skill 目录。"""
+    return Path.home() / ".claude" / "skills"
+
+
+def _resolve_project_root(
+    target: str,
+    host_parent: str,
+    workspace: str | None,
+    out: str | None,
+) -> Path:
+    if not workspace:
+        raise ValueError(f"{target} requires an absolute --workspace")
+    if out:
+        raise ValueError(f"{target} does not take --out")
+    path = Path(workspace)
+    if not path.is_absolute():
+        raise ValueError("--workspace must be an absolute path")
+    if not path.is_dir():
+        raise ValueError(f"--workspace does not exist: {path}")
+    return path / host_parent / "skills"
+
+
+def _resolve_cursor_project(workspace: str | None, out: str | None) -> Path:
+    return _resolve_project_root("cursor-project", ".cursor", workspace, out)
+
+
+def _resolve_cursor_user(workspace: str | None, out: str | None) -> Path:
+    if workspace or out:
+        raise ValueError("cursor-user does not take --workspace or --out")
+    return cursor_user_skills_root()
+
+
+def _resolve_claude_project(workspace: str | None, out: str | None) -> Path:
+    return _resolve_project_root("claude-project", ".claude", workspace, out)
+
+
+def _resolve_claude_user(workspace: str | None, out: str | None) -> Path:
+    if workspace or out:
+        raise ValueError("claude-user does not take --workspace or --out")
+    return claude_user_skills_root()
+
+
+def _resolve_dir(workspace: str | None, out: str | None) -> Path:
+    if not out:
+        raise ValueError("dir requires an absolute --out")
+    if workspace:
+        raise ValueError("dir does not take --workspace")
+    path = Path(out)
+    if not path.is_absolute():
+        raise ValueError("--out must be an absolute path")
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"--out exists and is not a directory: {path}")
+    return path
+
+
+TARGET_REGISTRY: dict[str, ExportTargetSpec] = {
+    "cursor-project": ExportTargetSpec(
+        name="cursor-project",
+        scope="project",
+        host_parent=".cursor",
+        resolve_root=_resolve_cursor_project,
+    ),
+    "cursor-user": ExportTargetSpec(
+        name="cursor-user",
+        scope="user",
+        host_parent=".cursor",
+        resolve_root=_resolve_cursor_user,
+    ),
+    "claude-project": ExportTargetSpec(
+        name="claude-project",
+        scope="project",
+        host_parent=".claude",
+        resolve_root=_resolve_claude_project,
+    ),
+    "claude-user": ExportTargetSpec(
+        name="claude-user",
+        scope="user",
+        host_parent=".claude",
+        resolve_root=_resolve_claude_user,
+    ),
+    "dir": ExportTargetSpec(
+        name="dir",
+        scope="explicit",
+        host_parent=None,
+        resolve_root=_resolve_dir,
+    ),
+}
+
+SUPPORTED_TARGETS: tuple[str, ...] = tuple(TARGET_REGISTRY)
 
 
 def _today(store: _ExportStore) -> dt.date:
@@ -333,39 +442,24 @@ def _validate_item(item: Any, index: int) -> tuple[str | None, str | None, str]:
     return ident, key, description
 
 
+def resolve_target(
+    target: str,
+    workspace: str | None = None,
+    out: str | None = None,
+) -> ResolvedTarget:
+    """目标没有缺省。相对路径拒绝：本仓库里 cwd 会在调用之间漂移。"""
+    spec = TARGET_REGISTRY.get(target)
+    if spec is None:
+        raise ValueError(f"--target must be one of {', '.join(SUPPORTED_TARGETS)}, got: {target!r}")
+    return ResolvedTarget(name=spec.name, root=spec.resolve_root(workspace, out))
+
+
 def resolve_target_root(
     target: str,
     workspace: str | None,
     out: str | None,
 ) -> Path:
-    """三个目标没有缺省。相对路径拒绝：本仓库里 cwd 会在调用之间漂移。"""
-    if target not in _TARGETS:
-        raise ValueError(f"--target must be one of {', '.join(_TARGETS)}, got: {target!r}")
-    if target == "cursor-project":
-        if not workspace:
-            raise ValueError("cursor-project requires an absolute --workspace")
-        if out:
-            raise ValueError("cursor-project does not take --out")
-        path = Path(workspace)
-        if not path.is_absolute():
-            raise ValueError("--workspace must be an absolute path")
-        if not path.is_dir():
-            raise ValueError(f"--workspace does not exist: {path}")
-        return path / ".cursor" / "skills"
-    if target == "cursor-user":
-        if workspace or out:
-            raise ValueError("cursor-user does not take --workspace or --out")
-        return cursor_user_skills_root()
-    if not out:
-        raise ValueError("dir requires an absolute --out")
-    if workspace:
-        raise ValueError("dir does not take --workspace")
-    path = Path(out)
-    if not path.is_absolute():
-        raise ValueError("--out must be an absolute path")
-    if path.exists() and not path.is_dir():
-        raise ValueError(f"--out exists and is not a directory: {path}")
-    return path
+    return resolve_target(target, workspace, out).root
 
 
 def _refusal(dest: Path, target_root: Path, memory_root: Path) -> str | None:
@@ -386,7 +480,10 @@ def _refusal(dest: Path, target_root: Path, memory_root: Path) -> str | None:
     parts = resolved.parts
     if len(parts) >= 3 and parts[-3:] == ("skills", "compound-memory", "SKILL.md"):
         previous = parts[-4] if len(parts) >= 4 else None
-        if previous != ".cursor":
+        allowed_host_parents = {
+            spec.host_parent for spec in TARGET_REGISTRY.values() if spec.host_parent is not None
+        }
+        if previous not in allowed_host_parents:
             return f"target {resolved} is the canonical skills/compound-memory/SKILL.md"
     return None
 

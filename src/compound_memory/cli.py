@@ -20,6 +20,7 @@ from .skill_export import (
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_USES,
     MAX_DESCRIPTION_CHARS,
+    SUPPORTED_TARGETS,
     apply_export,
     list_candidates,
 )
@@ -888,10 +889,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="write host SKILL.md files for caller-named skill memories",
         description="Write host SKILL.md files only for entries named in --items (ADR-0014). "
         "There is no default that writes every candidate. --target is required "
-        "(cursor-project, cursor-user, or dir); omitting it is a caller error (exit 2) and writes "
-        "nothing. cursor-project requires an existing absolute --workspace and writes "
-        "<workspace>/.cursor/skills/<key>/SKILL.md (the workspace itself is not created). "
-        "cursor-user writes ~/.cursor/skills/<key>/SKILL.md, not ~/.cursor/skills-cursor. "
+        f"({', '.join(SUPPORTED_TARGETS)}); omitting it is a caller error (exit 2) and writes "
+        "nothing. cursor-project and claude-project require an existing absolute --workspace and write "
+        "<workspace>/.cursor/skills/<key>/SKILL.md or <workspace>/.claude/skills/<key>/SKILL.md "
+        "(the workspace itself is not created). cursor-user writes ~/.cursor/skills/<key>/SKILL.md, "
+        "not ~/.cursor/skills-cursor; claude-user writes ~/.claude/skills/<key>/SKILL.md. "
         "dir requires an absolute --out. Relative --workspace or --out is rejected. "
         "Each items element is an object with exactly one of id or key, plus a single-line "
         f"description (required, stripped, at most {MAX_DESCRIPTION_CHARS} characters — Cursor's "
@@ -904,16 +906,16 @@ def build_parser() -> argparse.ArgumentParser:
         "a memory that no longer qualifies is skipped with reason not_candidate. "
         "An existing file without this provenance line, or with a different id, is left untouched "
         "unless --replace. --replace does not bypass path refusals (memory root, an integrations "
-        "path component, canonical skills/compound-memory/SKILL.md whose previous component is not "
-        ".cursor, or a resolved path outside the target root). "
+        "path component, canonical skills/compound-memory/SKILL.md outside a registered host skills "
+        "directory, or a resolved path outside the target root). "
         "--dry-run classifies create/update/unchanged/skip and prints sha256 for files that would "
         "be written, but does not create directories or files. "
         "Does not commit the memory store or the workspace. Not an MCP tool. "
         "maintain, dream, and timers do not call this.",
     )
     p.add_argument("--items", required=True, help="JSON list of {id|key, description} objects")
-    p.add_argument("--target", required=True, choices=["cursor-project", "cursor-user", "dir"])
-    p.add_argument("--workspace", default=None, help="existing absolute workspace for cursor-project")
+    p.add_argument("--target", required=True, choices=list(SUPPORTED_TARGETS))
+    p.add_argument("--workspace", default=None, help="existing absolute workspace for project-scoped targets")
     p.add_argument("--out", default=None, help="absolute directory for target=dir")
     p.add_argument("--ns", default="_shared")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")

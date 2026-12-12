@@ -128,6 +128,15 @@ class TestKeyFlags:
                 "skill-export-apply-user",
                 ["skill-export-apply", "--items", "items.json", "--target", "cursor-user"],
             ),
+            (
+                "skill-export-apply-claude-project",
+                ["skill-export-apply", "--items", "items.json", "--target", "claude-project",
+                 "--workspace", "/tmp/ws"],
+            ),
+            (
+                "skill-export-apply-claude-user",
+                ["skill-export-apply", "--items", "items.json", "--target", "claude-user"],
+            ),
             ("review-resolve-all", ["review-resolve", "--all"]),
             ("git-log-limit", ["git-log", "--limit", "10"]),
         ],
