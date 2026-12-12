@@ -1,462 +1,52 @@
-"""CLI：不经 MCP 直接访问同一 store（脚本、定时蒸馏、衰减扫描等运维面）。"""
+"""CLI argument parser assembly."""
 
 from __future__ import annotations
 
 import argparse
-import datetime as dt
-import json
-import os
-import re
-import sys
-from pathlib import Path
-from typing import Any
 
-from . import __version__
-from .embedding import auto_encoder
-from .extraction import extract, extract_apply, load_extract_candidates, supported_hosts_summary_en
-from .health import append_snapshot, trend
-from .index import atomic_write_text
-from .model import LESSON_ROLES
-from .ops import run_doctor, run_maintain
-from .skill_export import (
+from .. import __version__
+from ..extraction import supported_hosts_summary_en
+from ..model import LESSON_ROLES
+from ..skill_export import (
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_USES,
     MAX_DESCRIPTION_CHARS,
     SUPPORTED_TARGETS,
-    apply_export,
-    inspect_export_drift,
-    list_candidates,
 )
-from .storage import DISTILL_DUP_SIM_THRESHOLD, MEMORY_TYPES, MemoryStore, PROMOTION_USES_THRESHOLD, default_root
-from .storage.dream import dream_proposals_path
-from .storage.distill import SUGGESTED_ACTIONS
-from .storage.gitlayer import probe_repo
-from .storage.locking import WriteLockError, probe_write_lock
-from .storage.validation import attestation_status, normalize_agent_id
-
-
-def _emit(payload: Any) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
-
-
-def _agent_id_from_env() -> str | None:
-    """进程身份只在 adapter 读环境变量（store 不读）。空白视为未设置。"""
-    return normalize_agent_id(os.environ.get("COMPOUND_MEMORY_AGENT_ID"))
-
-
-def _open_store(args: argparse.Namespace) -> MemoryStore:
-    # CLI 与 server 同权：vec extra + 模型就绪即启用向量路，否则自动降级纯词面；
-    # 环境注入的进程身份（若有）同样生效——未设置时保持自报身份模式
-    return MemoryStore(
-        Path(args.root),
-        embedder=auto_encoder(),
-        agent_id=_agent_id_from_env(),
-    )
-
-
-def _note_attestation(attestation: dict[str, Any]) -> None:
-    warning = attestation.get("warning")
-    if warning:
-        print(warning, file=sys.stderr)
-
-
-def _note_retrieval(retrieval: dict[str, Any]) -> None:
-    if retrieval.get("mode") == "lexical":
-        print(f"retrieval is lexical-only ({retrieval.get('reason')})", file=sys.stderr)
-
-
-def _caller_project(args: argparse.Namespace) -> str | None:
-    """调用方 project 上下文（ADR 0010）：显式 --project 优先，COMPOUND_MEMORY_PROJECT
-    作 CLI 回退便利通道。env 只在 adapter 层读，store 自身不读环境变量——与
-    COMPOUND_MEMORY_AGENT_ID 同型，保测试与库调用的确定性。"""
-    return args.project or os.environ.get("COMPOUND_MEMORY_PROJECT") or None
-
-
-def cmd_init(args: argparse.Namespace) -> None:
-    store = _open_store(args)
-    _emit({"ok": True, "root": str(store.root)})
-
-
-def cmd_write(args: argparse.Namespace) -> None:
-    _emit(
-        _open_store(args).write(
-            content=args.content,
-            type=args.type,
-            source=args.source,
-            ns=args.ns,
-            key=args.key,
-            valid_from=args.valid_from,
-            valid_until=args.valid_until,
-            project=_caller_project(args),
-            lesson_role=args.lesson_role,
-        )
-    )
-
-
-def cmd_search(args: argparse.Namespace) -> None:
-    _emit(
-        _open_store(args).search(
-            query=args.query,
-            ns=args.ns,
-            top_k=args.top_k,
-            include_neighbors=args.include_neighbors,
-            reader=args.reader,
-            project=_caller_project(args),
-            explain=args.explain,
-            types=args.types,
-            lesson_role=args.lesson_role,
-        )
-    )
-
-
-def cmd_get(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).get(args.id, reader=args.reader, project=_caller_project(args)))
-
-
-def cmd_explain(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).explain(args.id, reader=args.reader))
-
-
-def cmd_link(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).link(args.a, args.b, agent=args.agent))
-
-
-def cmd_feedback(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).feedback(args.id, args.agent, outcome=args.outcome))
-
-
-def cmd_decay(args: argparse.Namespace) -> None:
-    # --now 经固定 clock 的 store 注入——时间接缝只有 clock 一条（store 不另设 now= 参数）
-    if args.now:
-        store = MemoryStore(Path(args.root), clock=lambda: dt.date.fromisoformat(args.now))
-    else:
-        store = _open_store(args)
-    _emit({"archived": store.decay_sweep()})
-
-
-def cmd_revive(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).revive(args.id, reader=args.reader))
-
-
-def cmd_forget(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).forget(args.id, args.agent, reason=args.reason))
-
-
-def cmd_stats(args: argparse.Namespace) -> int:
-    payload = _open_store(args).stats()
-    # 诊断走 stderr，stdout 保持纯 JSON。未注入身份 / 词面降级在这里响一声（#57/#60）。
-    # 未注入是共享部署的硬失败：JSON 照打，退出码 1。MCP 工具不走这条路径。
-    attestation = payload.get("attestation") or {}
-    _note_attestation(attestation)
-    _note_retrieval(payload.get("retrieval") or {})
-    _emit(payload)
-    if not attestation.get("attested"):
-        return 1
-    return 0
-
-
-def cmd_doctor(args: argparse.Namespace) -> int:
-    """一页健康诊断。硬失败退出码 1；词面降级与脏工作树只报告。"""
-    result = run_doctor(
-        root=Path(args.root),
-        agent_id=_agent_id_from_env(),
-        open_store=lambda: _open_store(args),
-        repo_probe=probe_repo,
-        lock_probe=probe_write_lock,
-        attestation_probe=attestation_status,
-    )
-    _note_attestation(result.attestation)
-    _note_retrieval(result.retrieval)
-    if not result.root["ok"]:
-        print(f"store root {result.root['status']}: {result.root['path']}", file=sys.stderr)
-    if result.git.get("dirty"):
-        print("git worktree is dirty", file=sys.stderr)
-    elif not result.git.get("skipped") and not result.git.get("ok"):
-        print(f"git: {result.git.get('reason')}", file=sys.stderr)
-    if not result.write_lock.get("skipped") and not result.write_lock.get("ok"):
-        print(
-            f"write lock: {result.write_lock.get('detail') or result.write_lock.get('status')}",
-            file=sys.stderr,
-        )
-    if result.ok:
-        print("doctor: ok", file=sys.stderr)
-    else:
-        print("doctor: fail (" + ", ".join(result.problems) + ")", file=sys.stderr)
-    _emit(result.to_dict())
-    return 0 if result.ok else 1
-
-
-def cmd_rebuild_index(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).rebuild_index())
-
-
-def cmd_review_queue(args: argparse.Namespace) -> None:
-    _emit(_open_store(args).review_queue())
-
-
-def cmd_review_resolve(args: argparse.Namespace) -> None:
-    _emit(
-        _open_store(args).review_resolve(ids=args.ids, all=args.all, reader=args.reader, uphold=args.uphold)
-    )
-
-
-def cmd_distill_plan(args: argparse.Namespace) -> None:
-    _emit(
-        _open_store(args).distill_plan(
-            window_days=args.window,
-            min_uses=args.min_uses,
-            min_confidence=args.min_confidence,
-            ns=args.ns,
-            reader=args.reader,
-        )
-    )
-
-
-def cmd_dream(args: argparse.Namespace) -> None:
-    # 空跑：stdout 是报告 JSON，一行摘要走 stderr（与 stats 的诊断分流同型），
-    # 定时脚本重定向 stdout 时不会把摘要写进报告文件。
-    # --propose 另写 gitignore 的候选包文件，不改变 stdout 的报告形状，也不 apply。
-    store = _open_store(args)
-    report = store.dream(
-        window_days=args.window,
-        min_uses=args.min_uses,
-        min_confidence=args.min_confidence,
-        ns=args.ns,
-        reader=args.reader,
-    )
-    print(report["summary"], file=sys.stderr)
-    if args.propose:
-        pack = store.dream_proposals(ns=args.ns, reader=args.reader)
-        path = dream_proposals_path(store.root)
-        atomic_write_text(path, json.dumps(pack, ensure_ascii=False, indent=2) + "\n")
-        empty = " empty" if not pack else ""
-        print(
-            f"dream proposals ns={report['ns']}: count={len(pack)}{empty} path={path}",
-            file=sys.stderr,
-        )
-    _emit(report)
-
-
-def _load_proposals(path: Path) -> list[Any]:
-    """dream-apply 的产物包。必须是 JSON 列表；缺文件 / 坏 JSON 是调用方错误。"""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"cannot read dream-apply proposals: {path}") from exc
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"dream-apply proposals must be JSON: {exc.msg}") from exc
-    if not isinstance(data, list):
-        raise ValueError("dream-apply proposals must be a JSON list")
-    return data
-
-
-def cmd_dream_apply(args: argparse.Namespace) -> None:
-    # 显式写入口。stdout 是计划/结果 JSON，一行计数摘要走 stderr。
-    # --dry-run 不调用 distill_apply。
-    report = _open_store(args).dream_apply(
-        actions=_load_proposals(Path(args.proposals)),
-        source=args.source,
-        window_days=args.window,
-        min_uses=args.min_uses,
-        min_confidence=args.min_confidence,
-        ns=args.ns,
-        reader=args.reader,
-        dry_run=args.dry_run,
-    )
-    print(report["summary"], file=sys.stderr)
-    _emit(report)
-
-
-def cmd_distill_apply(args: argparse.Namespace) -> None:
-    _emit(
-        _open_store(args).distill_apply(
-            content=args.content,
-            type=args.type,
-            source=args.source,
-            source_ids=[s.strip() for s in args.sources.split(",") if s.strip()],
-            ns=args.ns,
-            key=args.key,
-            confidence=args.confidence,
-        )
-    )
-
-
-def cmd_extract(args: argparse.Namespace) -> None:
-    # 单文件/目录分派在 extraction.extract 内（按内容形态与目录批量统一收口）
-    _emit(extract(Path(args.transcript), _open_store(args), since=args.since))
-
-
-def cmd_extract_apply(args: argparse.Namespace) -> None:
-    report = extract_apply(
-        _open_store(args),
-        load_extract_candidates(Path(args.candidates)),
-        source=args.source,
-        ns=args.ns,
-        project=_caller_project(args),
-        dry_run=args.dry_run,
-        include_dups=args.include_dups,
-    )
-    print(report["summary"], file=sys.stderr)
-    _emit(report)
-
-
-def _filter_log_lines(lines: list[str], grep: list[str], exclude: list[str]) -> list[str]:
-    """git-log 呈现层过滤（#42 / #31 消费端降噪）：--grep 正选、--exclude 反选。
-
-    匹配原语统一 Python re.search（substring/regex，大小写敏感），对齐
-    git log --grep 的消息匹配本质；git 原生 --exclude 是 ref/pathspec 排除、
-    对 commit message 不生效（2.37 实测），故不透传 git 参数——避免 BRE
-    与 Python re 两套正则方言在同一命令里漂移。多 --grep 是 OR（对齐
-    git）；--exclude 任一命中即剔除；匹配对象是剥掉 oneline hash 前缀后的
-    消息段；过滤发生在 --limit 取数之后（审计窗口内过滤）。
-    """
-    try:
-        grep_patterns = [re.compile(p) for p in grep]
-        exclude_patterns = [re.compile(p) for p in exclude]
-    except re.error as exc:
-        # 非法正则属调用方错误：走 CLI 统一翻译（stderr JSON + exit 2）
-        raise ValueError(f"invalid regex pattern: {exc}") from exc
-
-    def message_of(line: str) -> str:
-        return line.split(" ", 1)[1] if " " in line else line
-
-    kept: list[str] = []
-    for line in lines:
-        msg = message_of(line)
-        if grep_patterns and not any(p.search(msg) for p in grep_patterns):
-            continue
-        if any(p.search(msg) for p in exclude_patterns):
-            continue
-        kept.append(line)
-    return kept
-
-
-def cmd_git_log(args: argparse.Namespace) -> None:
-    lines = _open_store(args).git_log(limit=args.limit)
-    _emit(_filter_log_lines(lines, args.grep or [], args.exclude or []))
-
-
-def cmd_health_snapshot(args: argparse.Namespace) -> None:
-    # --now 钉住 store clock（decay 同型）：行内 date 与 stats 窗口同一基准。
-    if args.now:
-        store = MemoryStore(Path(args.root), clock=lambda: dt.date.fromisoformat(args.now))
-    else:
-        store = _open_store(args)
-    # date 走注入 clock 的公开出口 today()（extraction 同型），CLI 不另算今天。
-    _emit(append_snapshot(Path(args.root), store.stats(), store.today()))
-
-
-def _decay_enabled(args: argparse.Namespace) -> bool:
-    """衰减默认关。--with-decay、RUN_DECAY=1、DECAY=1 任一即开，整次只跑一遍。"""
-    if args.with_decay:
-        return True
-    return os.environ.get("RUN_DECAY") == "1" or os.environ.get("DECAY") == "1"
-
-
-def _maintain_store(args: argparse.Namespace) -> MemoryStore:
-    """与 dream/decay 同开库；--now 钉住 clock，供衰减谓词与快照日期共用。"""
-    if args.now:
-        day = dt.date.fromisoformat(args.now)
-        return MemoryStore(
-            Path(args.root),
-            embedder=auto_encoder(),
-            agent_id=_agent_id_from_env(),
-            clock=lambda: day,
-        )
-    return _open_store(args)
-
-
-def _maintain_log(message: str) -> None:
-    stamp = dt.datetime.now().isoformat(timespec="seconds")
-    print(f"[{stamp}] maintain: {message}", file=sys.stderr)
-
-
-def cmd_maintain(args: argparse.Namespace) -> int:
-    """dream（只读报告落盘）→ 可选 decay → health-snapshot。任一步失败即停。"""
-    result = run_maintain(
-        store=_maintain_store(args),
-        window_days=args.window,
-        min_uses=args.min_uses,
-        min_confidence=args.min_confidence,
-        ns=args.ns,
-        reader=args.reader,
-        with_decay=_decay_enabled(args),
-        on_log=_maintain_log,
-        on_dream_summary=lambda summary: print(summary, file=sys.stderr),
-        snapshot_writer=append_snapshot,
-    )
-    if not result.ok:
-        return 1
-    _emit(result.to_dict())
-    return 0
-
-
-def cmd_skill_export(args: argparse.Namespace) -> None:
-    """只读候选清单。不写宿主文件，不写 distill/。"""
-    # project 只认显式 --project。不回退 COMPOUND_MEMORY_PROJECT：导出不是检索并集。
-    _emit(
-        list_candidates(
-            _open_store(args),
-            ns=args.ns,
-            reader=args.reader,
-            project=args.project,
-            min_uses=args.min_uses,
-            min_confidence=args.min_confidence,
-        )
-    )
-
-
-def cmd_skill_export_apply(args: argparse.Namespace) -> int:
-    """按 items 点名写宿主 SKILL.md。调用方错误在写出前抛出，由 main 译成退出码 2。"""
-    report = apply_export(
-        _open_store(args),
-        Path(args.items),
-        target=args.target,
-        workspace=args.workspace,
-        out=args.out,
-        ns=args.ns,
-        reader=args.reader,
-        project=args.project,
-        min_uses=args.min_uses,
-        min_confidence=args.min_confidence,
-        replace=args.replace,
-        dry_run=args.dry_run,
-    )
-    _emit(report)
-    if report.get("failed"):
-        return 1
-    return 0
-
-
-def cmd_skill_export_status(args: argparse.Namespace) -> int:
-    """只读漂移巡检。不写宿主目录，不改记忆库。"""
-    report = inspect_export_drift(
-        _open_store(args),
-        target=args.target,
-        workspace=args.workspace,
-        out=args.out,
-        ns=args.ns,
-        reader=args.reader,
-        project=args.project,
-        min_uses=args.min_uses,
-        min_confidence=args.min_confidence,
-    )
-    _emit(report)
-    return 0
-
-
-def cmd_health_trend(args: argparse.Namespace) -> int:
-    # 读面纯文件读：不开 store（无 git/锁/索引副作用）；空态是显式结果而非失败。
-    # 锚定日因此与 snapshot 的 store.today() 是两源——不开 store 是读面的设计决策，
-    # 跨午夜调用时窗口锚可能差一天，属可接受边界（--now 可显式钉住）。
-    today = dt.date.fromisoformat(args.now) if args.now else dt.date.today()
-    report = trend(Path(args.root), args.days, today)
-    if report["status"] == "empty":
-        print(f"health-trend: empty ({report['reason']})", file=sys.stderr)
-    _emit(report)
-    return 0
+from ..storage import DISTILL_DUP_SIM_THRESHOLD, MEMORY_TYPES, PROMOTION_USES_THRESHOLD
+from ..storage.distill import SUGGESTED_ACTIONS
+from .handlers_core import (
+    cmd_decay,
+    cmd_explain,
+    cmd_feedback,
+    cmd_forget,
+    cmd_get,
+    cmd_init,
+    cmd_link,
+    cmd_revive,
+    cmd_search,
+    cmd_write,
+)
+from .handlers_ops import (
+    cmd_distill_apply,
+    cmd_distill_plan,
+    cmd_doctor,
+    cmd_dream,
+    cmd_dream_apply,
+    cmd_extract,
+    cmd_extract_apply,
+    cmd_git_log,
+    cmd_health_snapshot,
+    cmd_health_trend,
+    cmd_maintain,
+    cmd_rebuild_index,
+    cmd_review_queue,
+    cmd_review_resolve,
+    cmd_skill_export,
+    cmd_skill_export_apply,
+    cmd_skill_export_status,
+    cmd_stats,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -465,50 +55,91 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--root", default=None, help="store root (default: $COMPOUND_MEMORY_ROOT or ~/.agents/memory)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("init"); p.set_defaults(func=cmd_init)
+    p = sub.add_parser("init")
+    p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("write")
-    p.add_argument("content"); p.add_argument("type", choices=MEMORY_TYPES)
-    p.add_argument("source"); p.add_argument("--ns", default="_shared"); p.add_argument("--key", default=None)
+    p.add_argument("content")
+    p.add_argument("type", choices=MEMORY_TYPES)
+    p.add_argument("source")
+    p.add_argument("--ns", default="_shared")
+    p.add_argument("--key", default=None)
     p.add_argument("--valid-from", default=None, help="ISO date: fact valid from (annotation)")
-    p.add_argument("--valid-until", default=None,
-                   help="ISO date: fact expires after this day (excluded from search, still readable via get)")
-    p.add_argument("--project", default=None,
-                   help="project scope slug for workspace-specific memories "
-                        "(omitted = global; falls back to $COMPOUND_MEMORY_PROJECT)")
-    p.add_argument("--lesson-role", default=None, choices=["lesson", "avoid"],
-                   help="optional lesson semantics: lesson (usually insight) or avoid "
-                        "(decision + this field). Omit for an ordinary memory. "
-                        "Do not encode the role in the key.")
+    p.add_argument(
+        "--valid-until",
+        default=None,
+        help="ISO date: fact expires after this day (excluded from search, still readable via get)",
+    )
+    p.add_argument(
+        "--project",
+        default=None,
+        help="project scope slug for workspace-specific memories "
+        "(omitted = global; falls back to $COMPOUND_MEMORY_PROJECT)",
+    )
+    p.add_argument(
+        "--lesson-role",
+        default=None,
+        choices=["lesson", "avoid"],
+        help="optional lesson semantics: lesson (usually insight) or avoid "
+        "(decision + this field). Omit for an ordinary memory. "
+        "Do not encode the role in the key.",
+    )
     p.set_defaults(func=cmd_write)
 
     p = sub.add_parser("search")
     p.add_argument("query")
-    p.add_argument("--ns", default=None,
-                   help="scope: '_shared', 'agent-<name>', or omit for _shared + your own private ns")
+    p.add_argument(
+        "--ns",
+        default=None,
+        help="scope: '_shared', 'agent-<name>', or omit for _shared + your own private ns",
+    )
     p.add_argument("--top-k", type=int, default=5)
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
-    p.add_argument("--no-neighbors", dest="include_neighbors", action="store_false",
-                   help="omit embedded one-hop neighbors from hits")
-    p.add_argument("--project", default=None,
-                   help="project scope: see global memories plus this project's "
-                        "(omitted = global only, fail-closed; falls back to $COMPOUND_MEMORY_PROJECT)")
-    p.add_argument("--explain", action="store_true",
-                   help="attach per-hit ranking components (ranks, RRF score, prior terms, channel) "
-                        "and an evidence summary line to each hit (debugging carrier)")
-    p.add_argument("--type", dest="types", action="append", choices=MEMORY_TYPES, default=None,
-                   help="filter hits by memory type (repeatable; one-hop neighbors are not filtered)")
-    p.add_argument("--lesson-role", choices=LESSON_ROLES, default=None,
-                   help="filter hits by lesson_role (lesson or avoid; excludes unlabeled memories)")
+    p.add_argument(
+        "--no-neighbors",
+        dest="include_neighbors",
+        action="store_false",
+        help="omit embedded one-hop neighbors from hits",
+    )
+    p.add_argument(
+        "--project",
+        default=None,
+        help="project scope: see global memories plus this project's "
+        "(omitted = global only, fail-closed; falls back to $COMPOUND_MEMORY_PROJECT)",
+    )
+    p.add_argument(
+        "--explain",
+        action="store_true",
+        help="attach per-hit ranking components (ranks, RRF score, prior terms, channel) "
+        "and an evidence summary line to each hit (debugging carrier)",
+    )
+    p.add_argument(
+        "--type",
+        dest="types",
+        action="append",
+        choices=MEMORY_TYPES,
+        default=None,
+        help="filter hits by memory type (repeatable; one-hop neighbors are not filtered)",
+    )
+    p.add_argument(
+        "--lesson-role",
+        choices=LESSON_ROLES,
+        default=None,
+        help="filter hits by lesson_role (lesson or avoid; excludes unlabeled memories)",
+    )
     p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("get")
     p.add_argument("id")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
-    p.add_argument("--project", default=None,
-                   help="project scope for neighbor filtering (get itself is always readable; "
-                        "falls back to $COMPOUND_MEMORY_PROJECT)")
+    p.add_argument(
+        "--project",
+        default=None,
+        help="project scope for neighbor filtering (get itself is always readable; "
+        "falls back to $COMPOUND_MEMORY_PROJECT)",
+    )
     p.set_defaults(func=cmd_get)
+
     p = sub.add_parser(
         "explain",
         help="confidence/evidence composition of one memory (by-id evidence view)",
@@ -517,27 +148,37 @@ def build_parser() -> argparse.ArgumentParser:
         "validation list (validated_by), derivation marker (origin=distillation products start from an "
         "explicit zero evidence block and never fold evidence back into their sources), and the current "
         "confidence. Read-only: no commit. Private agent-* namespaces are owner-only (--reader, same "
-        "rule as get). Unknown ids return {\"found\": false}.",
+        'rule as get). Unknown ids return {"found": false}.',
     )
     p.add_argument("id")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
     p.set_defaults(func=cmd_explain)
+
     p = sub.add_parser("link")
-    p.add_argument("a"); p.add_argument("b")
+    p.add_argument("a")
+    p.add_argument("b")
     p.add_argument("--agent", default=None, help="caller identity, required for private agent-* namespaces")
     p.set_defaults(func=cmd_link)
-    p = sub.add_parser("feedback"); p.add_argument("id"); p.add_argument("agent")
-    p.add_argument("--outcome", default="success",
-                   help="feedback outcome: success (default) | failure | contradiction | obsolete | unknown")
+
+    p = sub.add_parser("feedback")
+    p.add_argument("id")
+    p.add_argument("agent")
+    p.add_argument(
+        "--outcome",
+        default="success",
+        help="feedback outcome: success (default) | failure | contradiction | obsolete | unknown",
+    )
     p.set_defaults(func=cmd_feedback)
 
-    p = sub.add_parser("decay"); p.add_argument("--now", default=None, help="ISO date override (testing)")
+    p = sub.add_parser("decay")
+    p.add_argument("--now", default=None, help="ISO date override (testing)")
     p.set_defaults(func=cmd_decay)
 
     p = sub.add_parser("revive")
     p.add_argument("id")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
     p.set_defaults(func=cmd_revive)
+
     p = sub.add_parser(
         "forget",
         help="terminally remove a memory (ADR-0009): file physically removed, one audit commit; content survives only in git history",
@@ -554,6 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--agent", required=True, help="caller identity (agent role; private ns is owner-only)")
     p.add_argument("--reason", default=None, help="optional motive phrase (single line, max 80 chars)")
     p.set_defaults(func=cmd_forget)
+
     p = sub.add_parser(
         "distill-plan",
         help="scan distillation candidates and print a signal-annotated list",
@@ -580,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ns", default="_shared")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
     p.set_defaults(func=cmd_distill_plan)
+
     p = sub.add_parser(
         "dream",
         help="read-only offline consolidation report (optional --propose writes a proposals file)",
@@ -614,6 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
         "empty list when nothing qualifies). Does not apply. Default off.",
     )
     p.set_defaults(func=cmd_dream)
+
     p = sub.add_parser(
         "dream-apply",
         help="explicitly apply gated dream signals via distill-apply (caller supplies the product)",
@@ -641,12 +285,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ns", default="_shared")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
     p.set_defaults(func=cmd_dream_apply)
+
     p = sub.add_parser("distill-apply")
-    p.add_argument("content"); p.add_argument("type", choices=MEMORY_TYPES); p.add_argument("source")
+    p.add_argument("content")
+    p.add_argument("type", choices=MEMORY_TYPES)
+    p.add_argument("source")
     p.add_argument("--sources", required=True, help="comma-separated source memory ids")
-    p.add_argument("--ns", default="_shared"); p.add_argument("--key", default=None)
+    p.add_argument("--ns", default="_shared")
+    p.add_argument("--key", default=None)
     p.add_argument("--confidence", type=float, default=None)
     p.set_defaults(func=cmd_distill_apply)
+
     p = sub.add_parser(
         "stats",
         help="health counters; exit 1 when COMPOUND_MEMORY_AGENT_ID is unset or blank",
@@ -659,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
         "for root, write-lock, and git checks.",
     )
     p.set_defaults(func=cmd_stats)
+
     p = sub.add_parser(
         "doctor",
         help="one-page health diagnosis; exit 1 on hard failures (unset AGENT_ID, missing root, broken lock, unusable git)",
@@ -678,8 +328,13 @@ def build_parser() -> argparse.ArgumentParser:
         "stats uses the same attestation rule and also exits 1 when the agent id is unset.",
     )
     p.set_defaults(func=cmd_doctor)
-    p = sub.add_parser("rebuild-index"); p.set_defaults(func=cmd_rebuild_index)
-    p = sub.add_parser("review-queue"); p.set_defaults(func=cmd_review_queue)
+
+    p = sub.add_parser("rebuild-index")
+    p.set_defaults(func=cmd_rebuild_index)
+
+    p = sub.add_parser("review-queue")
+    p.set_defaults(func=cmd_review_queue)
+
     p = sub.add_parser(
         "review-resolve",
         help="mark review-queue conflicts as resolved and archive the dropped side",
@@ -695,23 +350,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("ids", nargs="*", metavar="ID")
     p.add_argument("--all", action="store_true", help="clear the whole queue")
-    p.add_argument("--uphold", action="store_true",
-                   help="uphold the disputed memories instead of archiving (contradiction rows only): "
-                        "unfreeze confidence and fold the dispute as failure -0.2")
-    p.add_argument("--reader", default=None,
-                   help="caller identity, required to resolve rows from private agent-* namespaces")
+    p.add_argument(
+        "--uphold",
+        action="store_true",
+        help="uphold the disputed memories instead of archiving (contradiction rows only): "
+        "unfreeze confidence and fold the dispute as failure -0.2",
+    )
+    p.add_argument(
+        "--reader",
+        default=None,
+        help="caller identity, required to resolve rows from private agent-* namespaces",
+    )
     p.set_defaults(func=cmd_review_resolve)
+
     p = sub.add_parser("git-log")
     p.add_argument("--limit", type=int, default=5, help="number of commits to fetch before filtering")
     p.add_argument(
-        "--grep", action="append", default=None, metavar="PATTERN",
+        "--grep",
+        action="append",
+        default=None,
+        metavar="PATTERN",
         help="keep only commits whose message matches PATTERN (regex, repeatable, any-match OR)",
     )
     p.add_argument(
-        "--exclude", action="append", default=None, metavar="PATTERN",
+        "--exclude",
+        action="append",
+        default=None,
+        metavar="PATTERN",
         help="drop commits whose message matches PATTERN (regex, repeatable; applied after --grep)",
     )
     p.set_defaults(func=cmd_git_log)
+
     p = sub.add_parser(
         "extract",
         help="scan a session transcript for memory candidates (deterministic pass, no LLM)",
@@ -739,6 +408,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="only scan session files modified on or after YYYY-MM-DD or Nd (e.g. 7d)",
     )
     p.set_defaults(func=cmd_extract)
+
     p = sub.add_parser(
         "extract-apply",
         help="explicitly write reviewed extraction candidates via store.write (no LLM, CLI-only)",
@@ -759,6 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="print planned writes and write nothing")
     p.add_argument("--include-dups", action="store_true", help="also write candidates flagged as already in store")
     p.set_defaults(func=cmd_extract_apply)
+
     p = sub.add_parser(
         "health-snapshot",
         help="append today's stats snapshot to health/health.jsonl (ops/timer verb)",
@@ -774,6 +445,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--now", default=None, help="ISO date override (testing)")
     p.set_defaults(func=cmd_health_snapshot)
+
     p = sub.add_parser(
         "health-trend",
         help="summarize the last N days of health snapshots (per-day last row + first/last delta)",
@@ -791,6 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--days", type=int, default=7, help="window in days ending today (inclusive)")
     p.add_argument("--now", default=None, help="ISO date override (testing)")
     p.set_defaults(func=cmd_health_trend)
+
     p = sub.add_parser(
         "maintain",
         help="daily ops: read-only dream, optional decay, then health-snapshot",
@@ -940,67 +613,3 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.set_defaults(func=cmd_skill_export_status)
     return parser
-
-
-# type=float 的选项。argparse 把下一个以 `-` 开头的 token 当成新旗标，
-# `--confidence -inf` / `--confidence -0.1` 会在校验前变成
-# "expected one argument"（#110）。能 float() 的值先拼成 `--opt=value`。
-_FLOAT_OPTIONS = frozenset({"--confidence", "--min-confidence"})
-
-
-def _is_float_token(token: str) -> bool:
-    """下一个 argv 是否是 float() 能读的数（含 nan / inf / 负数）。
-
-    长选项（`--ns`）不是数值，留给原来的旗标解析。
-    """
-    if token.startswith("--"):
-        return False
-    try:
-        float(token)
-    except ValueError:
-        return False
-    return True
-
-
-def _bind_float_options(argv: list[str]) -> list[str]:
-    """把 `--confidence -inf` 收成 `--confidence=-inf`，再交给 argparse。
-
-    已经是 `--confidence=nan` 的形式不动。拼不上的下一个 token（不是数）
-    留给 argparse 报 invalid float。校验仍在 write_new，这里只保证数值进得了参数。
-    """
-    bound: list[str] = []
-    index = 0
-    while index < len(argv):
-        token = argv[index]
-        if (
-            token in _FLOAT_OPTIONS
-            and index + 1 < len(argv)
-            and _is_float_token(argv[index + 1])
-        ):
-            bound.append(f"{token}={argv[index + 1]}")
-            index += 2
-            continue
-        bound.append(token)
-        index += 1
-    return bound
-
-
-def main(argv: list[str] | None = None) -> int:
-    if argv is None:
-        argv = sys.argv[1:]
-    args = build_parser().parse_args(_bind_float_options(list(argv)))
-    if args.root is None:
-        args.root = default_root()
-    try:
-        code = args.func(args)
-    except (ValueError, PermissionError, WriteLockError) as exc:
-        # store 接口的调用方错误统一在这里翻译成 JSON（MCP 侧由框架转 is_error）。
-        # WriteLockError 是争锁失败的 fail-closed（#58），同样不该变成 traceback。
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
-        return 2
-    # stats / doctor 在硬失败时返回 1；其余命令返回 None，保持退出码 0。
-    return 0 if code is None else code
-
-
-if __name__ == "__main__":
-    sys.exit(main())

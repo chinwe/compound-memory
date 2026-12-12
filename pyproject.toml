@@ -88,6 +88,12 @@ module = [
     "compound_memory.model",
     "compound_memory.scoring",
     "compound_memory.extraction",
+    "compound_memory.cli",
+    "compound_memory.cli.__main__",
+    "compound_memory.cli._common",
+    "compound_memory.cli.handlers_core",
+    "compound_memory.cli.handlers_ops",
+    "compound_memory.cli.parser",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true
