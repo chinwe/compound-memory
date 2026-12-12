@@ -16,6 +16,7 @@ from .embedding import auto_encoder
 from .extraction import extract, supported_hosts_summary_en
 from .health import append_snapshot, trend
 from .index import atomic_write_text
+from .ops import run_doctor, run_maintain
 from .skill_export import (
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_USES,
@@ -26,7 +27,7 @@ from .skill_export import (
     list_candidates,
 )
 from .storage import DISTILL_DUP_SIM_THRESHOLD, MEMORY_TYPES, MemoryStore, PROMOTION_USES_THRESHOLD, default_root
-from .storage.dream import dream_proposals_path, last_plan_path
+from .storage.dream import dream_proposals_path
 from .storage.distill import SUGGESTED_ACTIONS
 from .storage.gitlayer import probe_repo
 from .storage.locking import WriteLockError, probe_write_lock
@@ -151,80 +152,35 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
-def _skip_git(reason: str) -> dict[str, Any]:
-    return {"ok": True, "repo": None, "dirty": None, "reason": reason, "skipped": True}
-
-
-def _skip_lock(detail: str) -> dict[str, Any]:
-    return {"ok": True, "status": "skipped", "detail": detail, "skipped": True}
-
-
 def cmd_doctor(args: argparse.Namespace) -> int:
-    """一页健康诊断。硬失败退出码 1；词面降级与脏工作树只报告。
-
-    git 快照在 MemoryStore 构造之前：构造会收编孤儿变更。根目录缺失、
-    不是目录、不是 git 仓库、或写锁试加失败时不打开 store——避免 doctor
-    顺手 git init，也避免锁被占用时阻塞 flock 把健康检查挂死。
-    """
-    root = Path(args.root)
-    attestation = attestation_status(_agent_id_from_env())
-    if not root.exists():
-        root_info: dict[str, Any] = {"ok": False, "status": "missing", "path": str(root)}
-        git_info: dict[str, Any] = _skip_git("skipped: root-missing")
-        write_lock: dict[str, Any] = _skip_lock("root-missing")
-        retrieval: dict[str, Any] = {"mode": None, "reason": "skipped: root-missing"}
-    elif not root.is_dir():
-        root_info = {"ok": False, "status": "not-a-directory", "path": str(root)}
-        git_info = _skip_git("skipped: root-not-a-directory")
-        write_lock = _skip_lock("root-not-a-directory")
-        retrieval = {"mode": None, "reason": "skipped: root-not-a-directory"}
-    else:
-        root_info = {"ok": True, "status": "present", "path": str(root)}
-        git_info = probe_repo(root)
-        write_lock = probe_write_lock(root)
-        # 写锁失败时不要打开 store：recover 的阻塞 flock 会把 doctor 挂住。
-        if not git_info.get("repo"):
-            retrieval = {"mode": None, "reason": "skipped: not-a-repository"}
-        elif not write_lock.get("ok"):
-            retrieval = {"mode": None, "reason": "skipped: write-lock"}
-        else:
-            retrieval = _open_store(args).retrieval_status()
-
-    problems: list[str] = []
-    if not root_info["ok"]:
-        problems.append("root")
-    if not attestation.get("attested"):
-        problems.append("attestation")
-    if not write_lock.get("skipped") and not write_lock.get("ok"):
-        problems.append("write_lock")
-    if not git_info.get("skipped") and not git_info.get("ok"):
-        problems.append("git")
-
-    report = {
-        "ok": not problems,
-        "problems": problems,
-        "root": root_info,
-        "attestation": attestation,
-        "retrieval": retrieval,
-        "write_lock": write_lock,
-        "git": git_info,
-    }
-    _note_attestation(attestation)
-    _note_retrieval(retrieval)
-    if not root_info["ok"]:
-        print(f"store root {root_info['status']}: {root_info['path']}", file=sys.stderr)
-    if git_info.get("dirty"):
+    """一页健康诊断。硬失败退出码 1；词面降级与脏工作树只报告。"""
+    result = run_doctor(
+        root=Path(args.root),
+        agent_id=_agent_id_from_env(),
+        open_store=lambda: _open_store(args),
+        repo_probe=probe_repo,
+        lock_probe=probe_write_lock,
+        attestation_probe=attestation_status,
+    )
+    _note_attestation(result.attestation)
+    _note_retrieval(result.retrieval)
+    if not result.root["ok"]:
+        print(f"store root {result.root['status']}: {result.root['path']}", file=sys.stderr)
+    if result.git.get("dirty"):
         print("git worktree is dirty", file=sys.stderr)
-    elif not git_info.get("skipped") and not git_info.get("ok"):
-        print(f"git: {git_info.get('reason')}", file=sys.stderr)
-    if not write_lock.get("skipped") and not write_lock.get("ok"):
-        print(f"write lock: {write_lock.get('detail') or write_lock.get('status')}", file=sys.stderr)
-    if report["ok"]:
+    elif not result.git.get("skipped") and not result.git.get("ok"):
+        print(f"git: {result.git.get('reason')}", file=sys.stderr)
+    if not result.write_lock.get("skipped") and not result.write_lock.get("ok"):
+        print(
+            f"write lock: {result.write_lock.get('detail') or result.write_lock.get('status')}",
+            file=sys.stderr,
+        )
+    if result.ok:
         print("doctor: ok", file=sys.stderr)
     else:
-        print("doctor: fail (" + ", ".join(problems) + ")", file=sys.stderr)
-    _emit(report)
-    return 0 if report["ok"] else 1
+        print("doctor: fail (" + ", ".join(result.problems) + ")", file=sys.stderr)
+    _emit(result.to_dict())
+    return 0 if result.ok else 1
 
 
 def cmd_rebuild_index(args: argparse.Namespace) -> None:
@@ -400,73 +356,23 @@ def _maintain_log(message: str) -> None:
     print(f"[{stamp}] maintain: {message}", file=sys.stderr)
 
 
-def _fail_step(step: str, exc: Exception) -> int:
-    """点名失败步骤后非 0 退出。调用方错误仍走 main 的 exit 2 翻译。"""
-    _maintain_log(f"FAILED step={step}: {exc}")
-    if isinstance(exc, (ValueError, PermissionError, WriteLockError)):
-        raise exc
-    return 1
-
-
 def cmd_maintain(args: argparse.Namespace) -> int:
     """dream（只读报告落盘）→ 可选 decay → health-snapshot。任一步失败即停。"""
-    store = _maintain_store(args)
-    ran_decay = _decay_enabled(args)
-    plan_path = last_plan_path(store.root)
-    steps: list[str] = []
-
-    _maintain_log("step=dream")
-    try:
-        report = store.dream(
-            window_days=args.window,
-            min_uses=args.min_uses,
-            min_confidence=args.min_confidence,
-            ns=args.ns,
-            reader=args.reader,
-        )
-        # 摘要走 stderr，与 dream 命令同型；文件里是完整只读报告，不含 --propose 产物。
-        print(report["summary"], file=sys.stderr)
-        atomic_write_text(
-            plan_path,
-            json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
-        )
-    except Exception as exc:
-        return _fail_step("dream", exc)
-    steps.append("dream")
-    _maintain_log(f"step=dream ok plan={plan_path}")
-
-    archived: list[str] = []
-    if ran_decay:
-        _maintain_log("step=decay")
-        try:
-            archived = store.decay_sweep()
-        except Exception as exc:
-            return _fail_step("decay", exc)
-        steps.append("decay")
-        _maintain_log(f"step=decay ok archived={len(archived)}")
-    else:
-        _maintain_log("step=decay skipped")
-
-    _maintain_log("step=health-snapshot")
-    try:
-        # 快照在 decay 之后：衰减发生时，行内 stats 反映归档后的库。
-        snap = append_snapshot(store.root, store.stats(), store.today())
-    except Exception as exc:
-        return _fail_step("health-snapshot", exc)
-    steps.append("health-snapshot")
-    _maintain_log(f"step=health-snapshot ok path={snap['path']}")
-    _maintain_log("done")
-
-    payload: dict[str, Any] = {
-        "ok": True,
-        "steps": steps,
-        "decay": ran_decay,
-        "plan": str(plan_path),
-        "health": {"ok": True, "date": snap["date"], "path": snap["path"]},
-    }
-    if ran_decay:
-        payload["archived"] = archived
-    _emit(payload)
+    result = run_maintain(
+        store=_maintain_store(args),
+        window_days=args.window,
+        min_uses=args.min_uses,
+        min_confidence=args.min_confidence,
+        ns=args.ns,
+        reader=args.reader,
+        with_decay=_decay_enabled(args),
+        on_log=_maintain_log,
+        on_dream_summary=lambda summary: print(summary, file=sys.stderr),
+        snapshot_writer=append_snapshot,
+    )
+    if not result.ok:
+        return 1
+    _emit(result.to_dict())
     return 0
 
 
