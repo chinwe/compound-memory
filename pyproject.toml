@@ -72,6 +72,7 @@ module = [
     "compound_memory.storage.validation",
     "compound_memory.storage.paths",
     "compound_memory.server",
+    "compound_memory.skill_export",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

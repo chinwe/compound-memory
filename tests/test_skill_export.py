@@ -605,6 +605,199 @@ def test_dream_report_has_no_export_side_effect(store: MemoryStore):
     assert not (store.root / "distill" / "dream-proposals.json").exists()
 
 
+
+def test_claude_targets_resolution_export_idempotency_and_canonical_refusal(
+    store: MemoryStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    written = _write_skill(store, "claude steps", key="claude-skill")
+    canonical = _write_skill(store, "canonical name", key="compound-memory")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setattr(skill_export, "claude_user_skills_root", lambda: home / ".claude" / "skills")
+
+    resolved_project = skill_export.resolve_target("claude-project", workspace=str(workspace))
+    assert resolved_project == skill_export.ResolvedTarget(
+        name="claude-project", root=workspace / ".claude" / "skills",
+    )
+    assert skill_export.resolve_target_root("claude-project", str(workspace), None) == resolved_project.root
+
+    resolved_user = skill_export.resolve_target("claude-user")
+    assert resolved_user == skill_export.ResolvedTarget(
+        name="claude-user", root=home / ".claude" / "skills",
+    )
+    assert skill_export.resolve_target_root("claude-user", None, None) == resolved_user.root
+
+    with pytest.raises(ValueError, match="claude-project requires"):
+        skill_export.resolve_target("claude-project")
+    with pytest.raises(ValueError, match="claude-project does not take --out"):
+        skill_export.resolve_target("claude-project", workspace=str(workspace), out=str(tmp_path))
+    with pytest.raises(ValueError, match="claude-user does not take"):
+        skill_export.resolve_target("claude-user", workspace=str(workspace))
+    with pytest.raises(ValueError, match="claude-user does not take"):
+        skill_export.resolve_target("claude-user", out=str(tmp_path))
+
+    items = _items(tmp_path, [
+        {"id": written["id"], "description": "when running in claude"},
+        {"id": canonical["id"], "description": "host copy under .claude"},
+    ])
+    first_proj = skill_export.apply_export(store, items, target="claude-project", workspace=str(workspace))
+    assert [row["action"] for row in first_proj["results"]] == ["create", "create"]
+    assert (workspace / ".claude" / "skills" / "claude-skill" / "SKILL.md").is_file()
+    assert (workspace / ".claude" / "skills" / "compound-memory" / "SKILL.md").is_file()
+
+    second_proj = skill_export.apply_export(store, items, target="claude-project", workspace=str(workspace))
+    assert [row["action"] for row in second_proj["results"]] == ["unchanged", "unchanged"]
+
+    first_user = skill_export.apply_export(store, items, target="claude-user")
+    assert [row["action"] for row in first_user["results"]] == ["create", "create"]
+    assert (home / ".claude" / "skills" / "claude-skill" / "SKILL.md").is_file()
+    assert (home / ".claude" / "skills" / "compound-memory" / "SKILL.md").is_file()
+
+    second_user = skill_export.apply_export(store, items, target="claude-user")
+    assert [row["action"] for row in second_user["results"]] == ["unchanged", "unchanged"]
+
+    skills_root = tmp_path / "repo" / "skills"
+    skills_root.mkdir(parents=True)
+    canon_items = _items(tmp_path, [{"id": canonical["id"], "description": "canonical still refused"}])
+    with pytest.raises(ValueError, match="canonical"):
+        skill_export.apply_export(store, canon_items, target="dir", out=str(skills_root))
+    assert not (skills_root / "compound-memory" / "SKILL.md").exists()
+
+
+
+def test_inspect_export_drift_states_and_cli_status(
+    store: MemoryStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    # Non-existent target directory returns empty cleanly without creating directories.
+    empty = skill_export.inspect_export_drift(store, target="claude-project", workspace=str(workspace))
+    assert empty["ns"] == "_shared"
+    assert empty["target"] == "claude-project"
+    assert empty["root"] == str(workspace / ".claude" / "skills")
+    assert empty["counts"] == {"in_sync": 0, "outdated": 0, "stale_source": 0, "foreign": 0}
+    assert empty["entries"] == []
+    assert not (workspace / ".claude").exists()
+
+    synced = _write_skill(store, "synced body", key="synced-skill")
+    edited = _write_skill(store, "original body", key="edited-skill")
+    crlf = _write_skill(store, "lf only body", key="crlf-skill")
+    renamed = _write_skill(store, "rename body", key="old-key")
+    archived = _write_skill(store, "archive body", key="archived-skill")
+    forgotten = _write_skill(store, "forget body", key="forgotten-skill")
+    low_conf = _write_skill(store, "confidence body", key="low-conf-skill")
+
+    items = _items(tmp_path, [
+        {"id": synced["id"], "description": "synced"},
+        {"id": edited["id"], "description": "edited"},
+        {"id": crlf["id"], "description": "crlf"},
+        {"id": renamed["id"], "description": "renamed"},
+        {"id": archived["id"], "description": "archived"},
+        {"id": forgotten["id"], "description": "forgotten"},
+        {"id": low_conf["id"], "description": "low conf"},
+    ])
+    skill_export.apply_export(store, items, target="claude-project", workspace=str(workspace))
+
+    # Also export a private-ns skill into the same target dir to verify cross-ns skipping.
+    private = store.write(
+        content="private steps", type="skill", source="agent-z", ns="agent-z", key="private-skill",
+    )
+    priv_items = _items(tmp_path, [{"id": private["id"], "description": "private"}])
+    skill_export.apply_export(
+        store, priv_items, target="claude-project", workspace=str(workspace), ns="agent-z", reader="z",
+    )
+
+    skills_root = workspace / ".claude" / "skills"
+    # Mutate store and host files to exercise each drift state.
+    edited_mem = store.find(edited["id"])
+    assert edited_mem is not None
+    edited_mem.content = "updated body"
+    store._save(edited_mem)
+
+    crlf_file = skills_root / "crlf-skill" / "SKILL.md"
+    crlf_file.write_bytes(crlf_file.read_bytes().replace(b"\n", b"\r\n"))
+
+    renamed_mem = store.find(renamed["id"])
+    assert renamed_mem is not None
+    renamed_mem.key = "new-key"
+    store._save(renamed_mem)
+
+    archived_mem = store.find(archived["id"])
+    assert archived_mem is not None
+    store._archive(archived_mem)
+
+    store.forget(forgotten["id"], "agent-a", reason="obsolete")
+    store.feedback(low_conf["id"], "agent-a", outcome="failure")
+
+    foreign_file = skills_root / "handwritten" / "SKILL.md"
+    foreign_file.parent.mkdir(parents=True)
+    foreign_file.write_text("# handwritten skill\n", encoding="utf-8")
+
+    before_files = {p: p.read_bytes() for p in sorted(skills_root.rglob("SKILL.md"))}
+
+    code, payload, err = _cli(
+        monkeypatch, capsys,
+        "--root", str(store.root), "skill-export-status",
+        "--target", "claude-project", "--workspace", str(workspace),
+    )
+    assert code == 0 and err == ""
+    assert payload["counts"] == {"in_sync": 1, "outdated": 3, "stale_source": 3, "foreign": 1}
+
+    by_dir = {Path(row["path"]).parent.name: row for row in payload["entries"]}
+    assert "private-skill" not in by_dir
+    assert by_dir["synced-skill"] == {
+        "path": str(skills_root / "synced-skill" / "SKILL.md"),
+        "state": "in_sync",
+        "source_id": synced["id"],
+        "key": "synced-skill",
+        "reason": None,
+    }
+    assert by_dir["edited-skill"]["state"] == "outdated"
+    assert by_dir["edited-skill"]["reason"] == "content_changed"
+    assert by_dir["crlf-skill"]["state"] == "outdated"
+    assert by_dir["crlf-skill"]["reason"] == "line_endings_changed"
+    assert by_dir["old-key"]["state"] == "outdated"
+    assert by_dir["old-key"]["reason"] == "key_changed"
+    assert by_dir["archived-skill"]["state"] == "stale_source"
+    assert by_dir["archived-skill"]["reason"] == "archived"
+    assert by_dir["forgotten-skill"]["state"] == "stale_source"
+    assert by_dir["forgotten-skill"]["reason"] == "missing_or_forgotten"
+    assert by_dir["low-conf-skill"]["state"] == "stale_source"
+    assert by_dir["low-conf-skill"]["reason"] == "below_confidence"
+    assert by_dir["handwritten"]["state"] == "foreign"
+    assert by_dir["handwritten"]["source_id"] is None
+    assert by_dir["handwritten"]["key"] is None
+
+    # Read-only guarantee: no host file was created, modified, or deleted.
+    assert {p: p.read_bytes() for p in sorted(skills_root.rglob("SKILL.md"))} == before_files
+
+    # Private ns requires --reader before reading host files.
+    with pytest.raises(PermissionError):
+        skill_export.inspect_export_drift(
+            store, target="claude-project", workspace=str(workspace), ns="agent-z",
+        )
+    code, _payload, err = _cli(
+        monkeypatch, capsys,
+        "--root", str(store.root), "skill-export-status",
+        "--target", "claude-project", "--workspace", str(workspace), "--ns", "agent-z",
+    )
+    assert code == 2 and "error" in json.loads(err)
+
+    code, priv_payload, err = _cli(
+        monkeypatch, capsys,
+        "--root", str(store.root), "skill-export-status",
+        "--target", "claude-project", "--workspace", str(workspace),
+        "--ns", "agent-z", "--reader", "z",
+    )
+    assert code == 0 and err == ""
+    assert priv_payload["counts"] == {"in_sync": 1, "outdated": 0, "stale_source": 0, "foreign": 1}
+
+
 def _tree_bytes(root: Path) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     for base in (root / "namespaces", root / "archive"):

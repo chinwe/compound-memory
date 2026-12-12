@@ -1,10 +1,10 @@
 """CLI 层契约（#25 决议第三优先级）：只钉命令面存在性，行为不重测。
 
-CLI 是薄 adapter：26 个子命令名 + 关键 flags（含 D1/D2 的 link --agent 与
+CLI 是薄 adapter：27 个子命令名 + 关键 flags（含 D1/D2 的 link --agent 与
 review-resolve --reader、ADR-0009 的 forget --agent/--reason、#44 的
 explain --reader 与 search --explain、#69 的 dream --ns/--reader、#72 的
 dream-apply --proposals/--source/--dry-run、doctor 健康检查、maintain 的
---with-decay、ADR-0014 的 skill-export / skill-export-apply）不消失即契约；
+--with-decay、ADR-0014 的 skill-export / skill-export-apply / skill-export-status）不消失即契约；
 结构断言走 argparse 公开解析结果（flag 被消费 = 存在，落进 unknown = 不存在）。
 """
 
@@ -28,12 +28,13 @@ from compound_memory.cli import build_parser
 # health-snapshot）。不带 --propose，不调用 dream-apply，不新增 MCP tool。
 # 不加入 git-revert / dream --apply / dream --auto。
 # 契约变更：24→26 加 skill-export / skill-export-apply（ADR-0014）。
+# 契约变更：26→27 加 skill-export-status（ADR-0014 phase 2.5，只读宿主漂移巡检）。
 # CLI-only，不进 maintain / dream / 定时脚本，不新增 MCP tool。
 EXPECTED_COMMANDS = {
     "init", "write", "search", "get", "explain", "link", "feedback", "decay", "revive", "forget",
     "distill-plan", "distill-apply", "dream", "dream-apply", "stats", "doctor", "rebuild-index",
     "review-queue", "review-resolve", "git-log", "extract", "health-snapshot", "health-trend",
-    "maintain", "skill-export", "skill-export-apply",
+    "maintain", "skill-export", "skill-export-apply", "skill-export-status",
 }
 
 
@@ -49,7 +50,7 @@ def _flag_consumed(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
 
 
 class TestCommandSurface:
-    def test_exactly_twenty_six_subcommands(self):
+    def test_exactly_twenty_seven_subcommands(self):
         assert set(_subcommands(build_parser())) == EXPECTED_COMMANDS
 
 
@@ -127,6 +128,29 @@ class TestKeyFlags:
             (
                 "skill-export-apply-user",
                 ["skill-export-apply", "--items", "items.json", "--target", "cursor-user"],
+            ),
+            (
+                "skill-export-apply-claude-project",
+                ["skill-export-apply", "--items", "items.json", "--target", "claude-project",
+                 "--workspace", "/tmp/ws"],
+            ),
+            (
+                "skill-export-apply-claude-user",
+                ["skill-export-apply", "--items", "items.json", "--target", "claude-user"],
+            ),
+            (
+                "skill-export-status-claude-project",
+                ["skill-export-status", "--target", "claude-project", "--workspace", "/tmp/ws",
+                 "--ns", "agent-zcode", "--reader", "zcode", "--project", "agenthub",
+                 "--min-uses", "0", "--min-confidence", "0.5"],
+            ),
+            (
+                "skill-export-status-claude-user",
+                ["skill-export-status", "--target", "claude-user"],
+            ),
+            (
+                "skill-export-status-dir",
+                ["skill-export-status", "--target", "dir", "--out", "/tmp/out"],
             ),
             ("review-resolve-all", ["review-resolve", "--all"]),
             ("git-log-limit", ["git-log", "--limit", "10"]),

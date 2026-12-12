@@ -20,7 +20,9 @@ from .skill_export import (
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_MIN_USES,
     MAX_DESCRIPTION_CHARS,
+    SUPPORTED_TARGETS,
     apply_export,
+    inspect_export_drift,
     list_candidates,
 )
 from .storage import DISTILL_DUP_SIM_THRESHOLD, MEMORY_TYPES, MemoryStore, PROMOTION_USES_THRESHOLD, default_root
@@ -505,6 +507,23 @@ def cmd_skill_export_apply(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_skill_export_status(args: argparse.Namespace) -> int:
+    """只读漂移巡检。不写宿主目录，不改记忆库。"""
+    report = inspect_export_drift(
+        _open_store(args),
+        target=args.target,
+        workspace=args.workspace,
+        out=args.out,
+        ns=args.ns,
+        reader=args.reader,
+        project=args.project,
+        min_uses=args.min_uses,
+        min_confidence=args.min_confidence,
+    )
+    _emit(report)
+    return 0
+
+
 def cmd_health_trend(args: argparse.Namespace) -> int:
     # 读面纯文件读：不开 store（无 git/锁/索引副作用）；空态是显式结果而非失败。
     # 锚定日因此与 snapshot 的 store.today() 是两源——不开 store 是读面的设计决策，
@@ -888,10 +907,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="write host SKILL.md files for caller-named skill memories",
         description="Write host SKILL.md files only for entries named in --items (ADR-0014). "
         "There is no default that writes every candidate. --target is required "
-        "(cursor-project, cursor-user, or dir); omitting it is a caller error (exit 2) and writes "
-        "nothing. cursor-project requires an existing absolute --workspace and writes "
-        "<workspace>/.cursor/skills/<key>/SKILL.md (the workspace itself is not created). "
-        "cursor-user writes ~/.cursor/skills/<key>/SKILL.md, not ~/.cursor/skills-cursor. "
+        f"({', '.join(SUPPORTED_TARGETS)}); omitting it is a caller error (exit 2) and writes "
+        "nothing. cursor-project and claude-project require an existing absolute --workspace and write "
+        "<workspace>/.cursor/skills/<key>/SKILL.md or <workspace>/.claude/skills/<key>/SKILL.md "
+        "(the workspace itself is not created). cursor-user writes ~/.cursor/skills/<key>/SKILL.md, "
+        "not ~/.cursor/skills-cursor; claude-user writes ~/.claude/skills/<key>/SKILL.md. "
         "dir requires an absolute --out. Relative --workspace or --out is rejected. "
         "Each items element is an object with exactly one of id or key, plus a single-line "
         f"description (required, stripped, at most {MAX_DESCRIPTION_CHARS} characters — Cursor's "
@@ -904,16 +924,16 @@ def build_parser() -> argparse.ArgumentParser:
         "a memory that no longer qualifies is skipped with reason not_candidate. "
         "An existing file without this provenance line, or with a different id, is left untouched "
         "unless --replace. --replace does not bypass path refusals (memory root, an integrations "
-        "path component, canonical skills/compound-memory/SKILL.md whose previous component is not "
-        ".cursor, or a resolved path outside the target root). "
+        "path component, canonical skills/compound-memory/SKILL.md outside a registered host skills "
+        "directory, or a resolved path outside the target root). "
         "--dry-run classifies create/update/unchanged/skip and prints sha256 for files that would "
         "be written, but does not create directories or files. "
         "Does not commit the memory store or the workspace. Not an MCP tool. "
         "maintain, dream, and timers do not call this.",
     )
     p.add_argument("--items", required=True, help="JSON list of {id|key, description} objects")
-    p.add_argument("--target", required=True, choices=["cursor-project", "cursor-user", "dir"])
-    p.add_argument("--workspace", default=None, help="existing absolute workspace for cursor-project")
+    p.add_argument("--target", required=True, choices=list(SUPPORTED_TARGETS))
+    p.add_argument("--workspace", default=None, help="existing absolute workspace for project-scoped targets")
     p.add_argument("--out", default=None, help="absolute directory for target=dir")
     p.add_argument("--ns", default="_shared")
     p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
@@ -940,6 +960,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="classify paths and print sha256 without creating directories or files",
     )
     p.set_defaults(func=cmd_skill_export_apply)
+
+    p = sub.add_parser(
+        "skill-export-status",
+        help="inspect host SKILL.md files for drift against in-store skills (read-only)",
+        description="Read-only drift inspection for host SKILL.md files (ADR-0014). "
+        "Classifies each <target_root>/*/SKILL.md as in_sync, outdated, stale_source, or foreign "
+        "without creating, modifying, or deleting any file. Files with provenance belonging to a "
+        "different --ns are skipped. Private agent-* namespaces require --reader. Not an MCP tool.",
+    )
+    p.add_argument("--target", required=True, choices=list(SUPPORTED_TARGETS))
+    p.add_argument("--workspace", default=None, help="existing absolute workspace for project-scoped targets")
+    p.add_argument("--out", default=None, help="absolute directory for target=dir")
+    p.add_argument("--ns", default="_shared")
+    p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
+    p.add_argument(
+        "--project",
+        default=None,
+        help="exact project slug, same axis as skill-export. Does not fall back to COMPOUND_MEMORY_PROJECT.",
+    )
+    p.add_argument("--min-uses", type=int, default=DEFAULT_MIN_USES, help="export gate passed through")
+    p.add_argument(
+        "--min-confidence",
+        type=float,
+        default=DEFAULT_MIN_CONFIDENCE,
+        help="export gate passed through",
+    )
+    p.set_defaults(func=cmd_skill_export_status)
     return parser
 
 
