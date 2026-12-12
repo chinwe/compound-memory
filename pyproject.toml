@@ -78,6 +78,7 @@ module = [
     "compound_memory.ops",
     "compound_memory.model",
     "compound_memory.scoring",
+    "compound_memory.extraction",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

@@ -45,9 +45,8 @@ import sqlite3
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Literal
+from typing import Any, Callable, Iterable, Iterator, Literal
 
-from .model import Memory
 from .scoring import doc_text, tokenize
 from .storage import MemoryStore
 
@@ -202,7 +201,7 @@ _CREDENTIAL_RES: tuple[re.Pattern[str], ...] = (
 )
 
 
-def collect_user_texts(raw_texts: Any) -> list[str]:
+def collect_user_texts(raw_texts: Iterable[str]) -> list[str]:
     """宿主无关的公共尾巴：剥壳滤注入（_unwrap_user_text）→ 收集 → 保序去重。
 
     各宿主 parser 只负责把自家格式走到「原始文本块」这一步（结构性过滤是
@@ -509,7 +508,7 @@ def _is_zcode_db(path: Path) -> bool:
     return {"message", "part"} <= names
 
 
-def _head_json_events(raw: bytes) -> Iterator[dict]:
+def _head_json_events(raw: bytes) -> Iterator[dict[str, Any]]:
     """文件头部的 jsonl 事件流（坏行/非 object 跳过）——形态探测共用。"""
     head = raw.decode("utf-8", errors="replace")
     for line in head.splitlines()[:DETECT_MAX_LINES]:
