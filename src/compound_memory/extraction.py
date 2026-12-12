@@ -38,6 +38,7 @@ insight 候选；提供 store 时对 _shared 做词面去重标注（likely_dup_
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import shutil
@@ -648,7 +649,46 @@ def detect_transcript_kind(path: Path) -> str:
     return "unsupported"
 
 
-def extract(transcript: Path, store: MemoryStore) -> dict[str, Any]:
+_ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+_RELATIVE_DAYS_RE = re.compile(r"^([0-9]+)[dD]$")
+
+
+def parse_since_cutoff(since: str, today: dt.date) -> dt.date:
+    """Parse YYYY-MM-DD or <N>d (N >= 0) relative to today into a cutoff date."""
+    raw = since.strip()
+    if not raw:
+        raise ValueError("since must be YYYY-MM-DD or <N>d (e.g. 7d), got empty string")
+    if _ISO_DATE_RE.match(raw):
+        try:
+            return dt.date.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError(f"invalid since date: {since!r}") from exc
+    rel = _RELATIVE_DAYS_RE.match(raw)
+    if rel is not None:
+        days = int(rel.group(1))
+        try:
+            return today - dt.timedelta(days=days)
+        except OverflowError as exc:
+            raise ValueError(f"since window out of range: {since!r}") from exc
+    raise ValueError(f"since must be YYYY-MM-DD or <N>d (e.g. 7d), got: {since!r}")
+
+
+def _resolve_since(since: str | None, store: MemoryStore) -> dt.date | None:
+    if since is None:
+        return None
+    return parse_since_cutoff(since, dt.date.fromisoformat(store.today()))
+
+
+def _mtime_date(path: Path) -> dt.date:
+    return dt.date.fromtimestamp(path.stat().st_mtime)
+
+
+def extract(
+    transcript: Path,
+    store: MemoryStore,
+    *,
+    since: str | None = None,
+) -> dict[str, Any]:
     """入口：单文件按内容形态分派（目录走批量扫），解析、扫描、清单落
     <root>/extract/last-candidates.json。
 
@@ -656,14 +696,25 @@ def extract(transcript: Path, store: MemoryStore) -> dict[str, Any]:
     摘录，不进记忆库的审计史；返回摘要供 CLI 打印。
     """
     if transcript.is_dir():
-        return extract_dir(transcript, store)
+        return extract_dir(transcript, store, since=since)
+    cutoff = _resolve_since(since, store)
     kind = detect_transcript_kind(transcript)
     host = _host_for(kind)
     if host is None:
         raise ValueError(unsupported_hint(transcript))
+    if cutoff is not None and _mtime_date(transcript) < cutoff:
+        return _write_manifest(
+            store,
+            transcript,
+            kind,
+            [],
+            [],
+            extra={"since": cutoff.isoformat(), "skipped_before_since": True},
+        )
     texts = host.parser(transcript)
     candidates = scan_texts(texts, store=store)
-    return _write_manifest(store, transcript, kind, texts, candidates)
+    extra = {"since": cutoff.isoformat()} if cutoff is not None else None
+    return _write_manifest(store, transcript, kind, texts, candidates, extra=extra)
 
 
 def _write_manifest(
@@ -702,6 +753,8 @@ def extract_dir(
     root: Path,
     store: MemoryStore,
     max_sessions: int = EXTRACT_MAX_SESSIONS,
+    *,
+    since: str | None = None,
 ) -> dict[str, Any]:
     """批量扫一个宿主日志目录。
 
@@ -717,25 +770,33 @@ def extract_dir(
 
     **覆盖面不静默**（dsh v3 教训：glob 窄于现实时 44% 会话静默漏扫）：summary
     附 skipped 观测——目录里全部 jsonl/zstd 与已解析集合做差，按 subagents /
-    unsupported-kind / outside-batch-globs 归因（明细截断到 SKIP_LIST_MAX，
-    skipped_total 仍如实计数）；触达 max_sessions 上限时的余量同样计入
-    outside-batch-globs。
+    unsupported-kind / before-since / outside-batch-globs 归因（明细截断到
+    SKIP_LIST_MAX，skipped_total 仍如实计数）。
 
     跨会话合并去重后再扫（同一句话在多会话复述），单会话上限由
     scan_texts 的 MAX_CANDIDATES 兜底。
     """
+    cutoff = _resolve_since(since, store)
     paths: set[Path] = set()
     # 批量 glob 来自 HOSTS 表（dsh v3 双代文件名教训在表内注释）——新宿主自动被批量吃到
     for spec in HOSTS:
         for pattern in spec.dir_globs:
             paths.update(root.glob(pattern))
+    # Newest-modified first so max_sessions prioritizes recent sessions over lexicographically oldest ones.
+    ordered_paths = sorted(paths, key=lambda p: (-p.stat().st_mtime, p.as_posix()))
     texts: list[str] = []
     sessions = 0
     unsupported: set[Path] = set()
     subagent_files: set[Path] = set()
-    for log in sorted(paths):
+    before_since: set[Path] = set()
+    for log in ordered_paths:
         if "subagents" in log.parts:
             subagent_files.add(log)
+            continue
+        if cutoff is not None and _mtime_date(log) < cutoff:
+            before_since.add(log)
+            continue
+        if sessions >= max_sessions:
             continue
         host = _host_for(detect_transcript_kind(log))
         if host is None:
@@ -743,25 +804,29 @@ def extract_dir(
             continue
         texts.extend(host.parser(log))
         sessions += 1
-        if sessions >= max_sessions:
-            break
     candidates_set = set(root.glob("**/*.jsonl")) | set(root.glob("**/*.zstd"))
     skipped: list[dict[str, str]] = [
         {"path": p.relative_to(root).as_posix(), "reason": "unsupported-kind"} for p in sorted(unsupported)
     ]
-    for p in sorted(candidates_set - paths - unsupported - subagent_files):
+    skipped.extend(
+        {"path": p.relative_to(root).as_posix(), "reason": "before-since"} for p in sorted(before_since)
+    )
+    for p in sorted(candidates_set - paths - unsupported - subagent_files - before_since):
         reason = "subagents" if "subagents" in p.parts else "outside-batch-globs"
         skipped.append({"path": p.relative_to(root).as_posix(), "reason": reason})
     skipped.sort(key=lambda item: item["path"])
     merged = _dedupe(texts)
     candidates = scan_texts(merged, store=store)
+    extra: dict[str, Any] = {"skipped": skipped[:SKIP_LIST_MAX], "skipped_total": len(skipped)}
+    if cutoff is not None:
+        extra["since"] = cutoff.isoformat()
     summary = _write_manifest(
         store,
         f"{root} (batch)",
         "batch",
         merged,
         candidates,
-        extra={"skipped": skipped[:SKIP_LIST_MAX], "skipped_total": len(skipped)},
+        extra=extra,
     )
     summary["sessions"] = sessions
     return summary

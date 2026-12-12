@@ -9,7 +9,9 @@ extract/ 目录的 gitignore 归属（运行时工件，含会话摘录，不入
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -28,6 +30,7 @@ from compound_memory.extraction import (
     extract,
     extract_dir,
     match_sentence,
+    parse_since_cutoff,
     scan_texts,
     user_texts_from_claude_log,
     user_texts_from_dsh_session,
@@ -759,3 +762,97 @@ def test_fifth_host_is_one_table_row(tmp_path: Path, store: MemoryStore, monkeyp
         assert "Fake host" in str(exc), "unsupported 提示由表生成，新宿主自动出现"
     else:
         raise AssertionError("unknown 形态应抛 ValueError")
+
+
+# --- Incremental --since filtering & newest-first ordering ------------------
+
+
+def _set_mtime_date(path: Path, day: dt.date, hour: int = 12) -> None:
+    ts = dt.datetime(day.year, day.month, day.day, hour, 0, 0).timestamp()
+    os.utime(path, (ts, ts))
+
+
+def test_parse_since_cutoff_valid_and_invalid() -> None:
+    today = dt.date(2026, 10, 1)
+    assert parse_since_cutoff("2026-09-20", today) == dt.date(2026, 9, 20)
+    assert parse_since_cutoff("0d", today) == dt.date(2026, 10, 1)
+    assert parse_since_cutoff("7d", today) == dt.date(2026, 9, 24)
+    assert parse_since_cutoff("7D", today) == dt.date(2026, 9, 24)
+    for bad in ("", "   ", "-1d", "abc", "2026-99-99", "20261001", "d", "1.5d"):
+        with pytest.raises(ValueError):
+            parse_since_cutoff(bad, today)
+
+
+def test_extract_dir_since_skips_older_and_scans_newer(tmp_path: Path, store: MemoryStore) -> None:
+    projects = tmp_path / "projects"
+    proj = projects / "proj-a"
+    proj.mkdir(parents=True)
+    old_log = proj / "old.jsonl"
+    new_log = proj / "new.jsonl"
+    old_log.write_text(
+        _session_line("user", "<user_query>我用旧工具 legacy-tool</user_query>"),
+        encoding="utf-8",
+    )
+    new_log.write_text(
+        _session_line("user", "<user_query>我用新工具 modern-tool</user_query>"),
+        encoding="utf-8",
+    )
+    # CLOCK_DATE is 2026-10-01; 7d cutoff is 2026-09-24
+    _set_mtime_date(old_log, dt.date(2026, 9, 20))
+    _set_mtime_date(new_log, dt.date(2026, 9, 25))
+
+    result = extract_dir(projects, store, since="7d")
+    assert result["since"] == "2026-09-24"
+    assert result["sessions"] == 1
+    skipped = {s["path"]: s["reason"] for s in result["skipped"]}
+    assert skipped["proj-a/old.jsonl"] == "before-since"
+    manifest = json.loads((store.root / "extract" / "last-candidates.json").read_text(encoding="utf-8"))
+    assert manifest["since"] == "2026-09-24"
+    quotes = " ".join(c["quote"] for c in manifest["candidates"])
+    assert "modern-tool" in quotes
+    assert "legacy-tool" not in quotes
+
+
+def test_extract_dir_prioritizes_newest_mtime_under_max_sessions(tmp_path: Path, store: MemoryStore) -> None:
+    projects = tmp_path / "projects"
+    proj = projects / "proj-a"
+    proj.mkdir(parents=True)
+    # Lexicographically earlier file has older mtime; z_newest has newer mtime
+    a_old = proj / "a_old.jsonl"
+    z_new = proj / "z_new.jsonl"
+    a_old.write_text(
+        _session_line("user", "<user_query>我用 old-choice</user_query>"),
+        encoding="utf-8",
+    )
+    z_new.write_text(
+        _session_line("user", "<user_query>我用 newest-choice</user_query>"),
+        encoding="utf-8",
+    )
+    _set_mtime_date(a_old, dt.date(2026, 9, 28), hour=8)
+    _set_mtime_date(z_new, dt.date(2026, 9, 30), hour=18)
+
+    result = extract_dir(projects, store, max_sessions=1)
+    assert result["sessions"] == 1
+    manifest = json.loads((store.root / "extract" / "last-candidates.json").read_text(encoding="utf-8"))
+    quotes = " ".join(c["quote"] for c in manifest["candidates"])
+    assert "newest-choice" in quotes
+    assert "old-choice" not in quotes
+
+
+def test_extract_single_file_skips_when_before_since(tmp_path: Path, store: MemoryStore) -> None:
+    log = tmp_path / "old_single.jsonl"
+    log.write_text(
+        _session_line("user", "<user_query>我用 old-single-tool</user_query>"),
+        encoding="utf-8",
+    )
+    _set_mtime_date(log, dt.date(2026, 9, 10))
+
+    result = extract(log, store, since="2026-09-25")
+    assert result["since"] == "2026-09-25"
+    assert result["skipped_before_since"] is True
+    assert result["candidates"] == 0
+    assert result["user_turns"] == 0
+    manifest = json.loads((store.root / "extract" / "last-candidates.json").read_text(encoding="utf-8"))
+    assert manifest["since"] == "2026-09-25"
+    assert manifest["skipped_before_since"] is True
+    assert manifest["candidates"] == []

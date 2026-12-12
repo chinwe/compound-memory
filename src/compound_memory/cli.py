@@ -285,7 +285,7 @@ def cmd_distill_apply(args: argparse.Namespace) -> None:
 
 def cmd_extract(args: argparse.Namespace) -> None:
     # 单文件/目录分派在 extraction.extract 内（按内容形态与目录批量统一收口）
-    _emit(extract(Path(args.transcript), _open_store(args)))
+    _emit(extract(Path(args.transcript), _open_store(args), since=args.since))
 
 
 def _filter_log_lines(lines: list[str], grep: list[str], exclude: list[str]) -> list[str]:
@@ -718,6 +718,11 @@ def build_parser() -> argparse.ArgumentParser:
         "transcript",
         help="path to a session log jsonl (WorkBuddy / Claude Code), the ZCode session database (.sqlite), "
         "a DeepSeek Harness session file (.jsonl.zstd), or a directory of session logs",
+    )
+    p.add_argument(
+        "--since",
+        default=None,
+        help="only scan session files modified on or after YYYY-MM-DD or Nd (e.g. 7d)",
     )
     p.set_defaults(func=cmd_extract)
     p = sub.add_parser(
