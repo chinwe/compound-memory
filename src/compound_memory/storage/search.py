@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from collections.abc import Collection, Set as AbstractSet
 from pathlib import Path
 from typing import Any, Callable, Iterator, Protocol
 
@@ -34,7 +35,7 @@ from ..model import (
 from ..scoring import DocStats, rank, tokenize
 from ..vector_index import VectorIndex
 from ._deps import IdentityGateDeps
-from .validation import check_project
+from .validation import check_lesson_role, check_project, check_search_types
 from .visibility import is_retrievable
 
 # storage 域告警的单点 logger：向量降级（#19）的观测出口
@@ -70,6 +71,8 @@ def search(
     reader: str | None = None,
     project: str | None = None,
     explain: bool = False,
+    types: Collection[str] | str | None = None,
+    lesson_role: str | None = None,
 ) -> list[dict[str, Any]]:
     """检索 = 选候选（store 的 layout 职责）+ 排序（scoring.rank 单一定义点）。
 
@@ -94,6 +97,8 @@ def search(
     if top_k < 0:
         raise ValueError(f"top_k must be >= 0, got: {top_k}")
     check_project(project)
+    type_set = check_search_types(types)
+    check_lesson_role(lesson_role)
     if ns is None:
         reader = store._resolve_identity(reader, "reader")
         scopes = ["_shared"]
@@ -114,8 +119,12 @@ def search(
         return []
     # 读动词开 scan 共享窗口：向量 KNN 与词法候选两路对账共用一遍 scan（#41）
     store._scan_window.open()
-    vec_sims, vec_rels = vector_recall(store, query, set(scopes), now, project)
-    mems, stats, rels_by_id = scored_candidates(store, q_tokens, set(scopes), vec_rels, now, project)
+    vec_sims, vec_rels = vector_recall(
+        store, query, set(scopes), now, project, types=type_set, lesson_role=lesson_role
+    )
+    mems, stats, rels_by_id = scored_candidates(
+        store, q_tokens, set(scopes), vec_rels, now, project, types=type_set, lesson_role=lesson_role
+    )
     hits = rank(
         query,
         mems,
@@ -200,7 +209,14 @@ def explain(store: SearchDeps, mem_id: str, reader: str | None = None) -> dict[s
 
 
 def vector_recall(
-    store: SearchDeps, query: str, nss: set[str], now: dt.date, project: str | None = None
+    store: SearchDeps,
+    query: str,
+    nss: set[str],
+    now: dt.date,
+    project: str | None = None,
+    *,
+    types: AbstractSet[str] | None = None,
+    lesson_role: str | None = None,
 ) -> tuple[dict[str, float] | None, list[str]]:
     """向量召回：查询编码 + KNN（大池取回后按 ns 集合/去重收敛到 VEC_POOL）。
 
@@ -232,7 +248,15 @@ def vector_recall(
                 continue
             mem = store.parse(path)
             # 检索面：归档不进向量候选（include_archived 缺省 False）
-            if not is_retrievable(mem, nss=nss, now=now, project=project, include_archived=False):
+            if not is_retrievable(
+                mem,
+                nss=nss,
+                now=now,
+                project=project,
+                include_archived=False,
+                types=types,
+                lesson_role=lesson_role,
+            ):
                 continue
             sims[mem_id] = cos
             rels.append(rel_path)
@@ -324,6 +348,7 @@ def _mem_from_entry(entry: dict[str, Any]) -> Memory:
         # 严格取键：条目缺 project（旧版缓存/损坏）⇒ KeyError 回退 parse 读真值，
         # 绝不静默当全局——那会让带 project 的记忆在快路径被多放行（fail-closed 破洞）
         project=entry["project"],
+        lesson_role=entry["lesson_role"],
     )
 
 
@@ -381,6 +406,8 @@ def _candidate_stream(
     project: str | None,
     *,
     scored: bool,
+    types: AbstractSet[str] | None = None,
+    lesson_role: str | None = None,
 ) -> Iterator[tuple[Memory, DocStats | None, str]]:
     """词面 ∪ 向量的唯一内部候选流。可见性只经 is_retrievable 判定一次。
 
@@ -398,7 +425,15 @@ def _candidate_stream(
         if path is None:
             continue
         mem, stat = _load_candidate(store, path, entries.get(rel) if scored else None)
-        if not is_retrievable(mem, nss=nss, now=now, project=project, include_archived=False):
+        if not is_retrievable(
+            mem,
+            nss=nss,
+            now=now,
+            project=project,
+            include_archived=False,
+            types=types,
+            lesson_role=lesson_role,
+        ):
             continue
         yield mem, stat, rel
 
@@ -410,6 +445,9 @@ def scored_candidates(
     vec_rels: list[str] | None = None,
     now: dt.date | None = None,
     project: str | None = None,
+    *,
+    types: AbstractSet[str] | None = None,
+    lesson_role: str | None = None,
 ) -> tuple[list[Memory], list[DocStats | None], dict[str, str]]:
     """检索的候选来源（#41 快路径 + parse 回退），返回三元组：
 
@@ -424,7 +462,7 @@ def scored_candidates(
     stats: list[DocStats | None] = []
     rels_by_id: dict[str, str] = {}
     for mem, stat, rel in _candidate_stream(
-        store, q_tokens, nss, vec_rels, now, project, scored=True
+        store, q_tokens, nss, vec_rels, now, project, scored=True, types=types, lesson_role=lesson_role
     ):
         out.append(mem)
         stats.append(stat)

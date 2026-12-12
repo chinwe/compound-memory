@@ -118,6 +118,47 @@ class TestWriteAndSearch:
             res = await client.call_tool("memory_write", {"content": "x", "type": "episode", "source": "a", "ns": "shared"})
             assert res.is_error
 
+    async def test_search_filters_by_types_and_lesson_role(self, memroot):
+        async with make_client(memroot) as client:
+            dec_avoid = call(await client.call_tool("memory_write", {
+                "content": "mcp filter target decision",
+                "type": "decision",
+                "source": "agent-a",
+                "lesson_role": "avoid",
+            }))
+            ins_lesson = call(await client.call_tool("memory_write", {
+                "content": "mcp filter target insight",
+                "type": "insight",
+                "source": "agent-a",
+                "lesson_role": "lesson",
+            }))
+            call(await client.call_tool("memory_write", {
+                "content": "mcp filter target fact",
+                "type": "fact",
+                "source": "agent-a",
+            }))
+            out = call(await client.call_tool("memory_search", {
+                "query": "mcp filter target",
+                "types": ["decision", "insight"],
+            }))
+            assert {h["id"] for h in out["hits"]} == {dec_avoid["id"], ins_lesson["id"]}
+            out_avoid = call(await client.call_tool("memory_search", {
+                "query": "mcp filter target",
+                "types": ["decision", "insight"],
+                "lesson_role": "avoid",
+            }))
+            assert [h["id"] for h in out_avoid["hits"]] == [dec_avoid["id"]]
+            bad_types = await client.call_tool("memory_search", {
+                "query": "mcp filter target",
+                "types": [],
+            })
+            assert bad_types.is_error
+            bad_role = await client.call_tool("memory_search", {
+                "query": "mcp filter target",
+                "lesson_role": "unknown",
+            })
+            assert bad_role.is_error
+
 
 class TestCompounding:
     async def test_feedback_raises_confidence_and_ranking(self, memroot):

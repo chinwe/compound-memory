@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import subprocess
 import uuid
+from collections.abc import Collection
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -316,8 +317,12 @@ class MemoryStore:
         reader: str | None = None,
         project: str | None = None,
         explain: bool = False,
+        types: Collection[str] | str | None = None,
+        lesson_role: str | None = None,
     ) -> list[dict[str, Any]]:
-        return search_mod.search(self, query, ns, top_k, include_neighbors, reader, project, explain)
+        return search_mod.search(
+            self, query, ns, top_k, include_neighbors, reader, project, explain, types, lesson_role
+        )
 
     def explain(self, mem_id: str, reader: str | None = None) -> dict[str, Any]:
         """按 id 证据视图（ADR-0008 展示边界/#44）：证据计数 + 跨宿主验证明细 +
