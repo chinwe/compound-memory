@@ -1,26 +1,41 @@
 {
   "name": "compound-memory",
   "description": "Claude Code and ZCode plugins for compound-memory",
-  "owner": { "name": "chinwe", "url": "https://github.com/chinwe" },
+  "owner": {
+    "name": "chinwe",
+    "url": "https://github.com/chinwe"
+  },
   "plugins": [
     {
       "name": "compound-memory",
       "source": "./integrations/claude",
       "description": "Local multi-agent shared memory MCP (5 tools) via uvx from PyPI",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "category": "productivity",
-      "tags": ["mcp", "memory", "local-first"]
+      "tags": [
+        "mcp",
+        "memory",
+        "local-first"
+      ]
     },
     {
       "name": "compound-memory-zcode",
       "source": "./integrations/zcode",
       "description": "Local multi-agent shared memory MCP (5 tools) via uvx from PyPI (ZCode)",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "category": "productivity",
-      "tags": ["mcp", "memory", "local-first"],
+      "tags": [
+        "mcp",
+        "memory",
+        "local-first"
+      ],
       "displayName": "Compound Memory (ZCode)",
-      "displayName_i18n": { "zh-CN": "Compound Memory（ZCode 版）" },
-      "description_i18n": { "zh-CN": "本地多 Agent 共享记忆 MCP（5 个工具），经 uvx 从 PyPI 拉起。" }
+      "displayName_i18n": {
+        "zh-CN": "Compound Memory（ZCode 版）"
+      },
+      "description_i18n": {
+        "zh-CN": "本地多 Agent 共享记忆 MCP（5 个工具），经 uvx 从 PyPI 拉起。"
+      }
     }
   ]
 }
