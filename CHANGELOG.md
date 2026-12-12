@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.14 - 2026-12-12
+
+- `search` and MCP `memory_search` add optional structured filters `types` (`episode` / `fact` / `insight` / `skill` / `decision`) and `lesson_role` (`lesson` / `avoid`), applied identically across lexical (BM25) and vector (KNN) candidate channels while preserving one-hop neighbors unfiltered. Lexical index cache schema bumps from v3 to v4 to store `lesson_role` (v3 caches auto-rebuild; missing keys fall back to `store.parse`). CLI `search` gains repeatable `--type` and `--lesson-role`. Keeps exactly 5 MCP tools (#130).
+- `extract` adds `--since <YYYY-MM-DD|Nd>` incremental time-window filtering and newest-mtime-first session ordering (recording older files in `skipped` with `reason: "before-since"`). Adds explicit gated CLI command `extract-apply` (`--candidates`, `--source`, `--ns`, `--project`, `--dry-run`, `--include-dups`) symmetric with `dream-apply`, preserving fail-closed validation, attestation/ownership checks, duplicate gating, key-conflict review queue, and git audit history. No new MCP tool (#131).
+- `extraction.py` replaces flat Chinese tuples with an ordered bilingual `PATTERN_RULES` table supporting `fact`, `insight`, `decision`, and `lesson_role="avoid"` semantics, and enables strict `mypy` on `compound_memory.extraction` (#128).
+- Extracts minimal internal protocol mixins (`IdentityResolveDeps`, `IdentityGateDeps`, `ScanDeps`) in `storage/_deps.py` to deduplicate 8 storage verb `Deps` protocols while preserving ADR-0002 and ADR-0003 invariants (#129).
+- Splits `cli.py` into a modular `src/compound_memory/cli/` package, expands strict `mypy` coverage to 100% of `src/compound_memory/` (`37/37` modules), adds canonical `scripts/verify.py` (`checks` / `fast` / `full` / `loop`), `scripts/equivalence_smoke.py`, `.cursor/skills/verify-compound-memory/`, and `scripts/release.py` (`check` / `bump` / `notes`), and hardens `ci.yml` and `release.yml` (#132).
+- WorkBuddy/CodeBuddy and ZCode marketplace plugins bumped to 0.1.6 for compound-memory 0.5.14 alignment. Outside the PyPI sdist and wheel.
+- Claude Code marketplace plugin bumped to 0.1.7 so marketplace clients refresh against compound-memory 0.5.14. The bundled skill stays the thin wrapper, and deep rules stay at the canonical skill URL. Outside the PyPI sdist and wheel.
+
 ## 0.5.13 - 2026-12-12
 
 - `skill-export` replaces `if target == ...` branching with an `ExportTargetSpec` registry (`TARGET_REGISTRY` / `SUPPORTED_TARGETS`), adding `claude-project` (`<workspace>/.claude/skills/<key>/SKILL.md`) and `claude-user` (`~/.claude/skills/<key>/SKILL.md`) alongside `cursor-project`, `cursor-user`, and `dir`. Allowed host parent directories in `_refusal` are derived from `TARGET_REGISTRY`, keeping canonical `skills/compound-memory/SKILL.md` blocked while allowing `.claude/skills/compound-memory/SKILL.md`. Adds read-only `inspect_export_drift` and CLI `skill-export-status` classifying `<target_root>/*/SKILL.md` as `in_sync`, `outdated`, `stale_source`, or `foreign` without writing or deleting host files. Enables strict `mypy` for `compound_memory.skill_export`. No new MCP tool (#125).

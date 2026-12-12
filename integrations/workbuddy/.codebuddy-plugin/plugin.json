@@ -1,10 +1,17 @@
 {
   "name": "compound-memory",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Shared local memory for WorkBuddy and CodeBuddy: search, write, get, link, feedback over MCP stdio.",
-  "author": { "name": "chinwe", "url": "https://github.com/chinwe" },
+  "author": {
+    "name": "chinwe",
+    "url": "https://github.com/chinwe"
+  },
   "homepage": "https://github.com/chinwe/compound-memory",
   "repository": "https://github.com/chinwe/compound-memory",
   "license": "MIT",
-  "keywords": ["mcp", "memory", "local-first"]
+  "keywords": [
+    "mcp",
+    "memory",
+    "local-first"
+  ]
 }
