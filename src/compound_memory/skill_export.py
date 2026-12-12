@@ -109,6 +109,27 @@ class ResolvedTarget:
     root: Path
 
 
+DriftState = Literal["in_sync", "outdated", "stale_source", "foreign"]
+
+
+@dataclass(frozen=True)
+class DriftEntry:
+    path: Path
+    state: DriftState
+    source_id: str | None
+    key: str | None
+    reason: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": str(self.path),
+            "state": self.state,
+            "source_id": self.source_id,
+            "key": self.key,
+            "reason": self.reason,
+        }
+
+
 def cursor_user_skills_root() -> Path:
     """Cursor 用户 skill 目录。不是 ~/.cursor/skills-cursor（那是 Cursor 自带 skill）。"""
     return Path.home() / ".cursor" / "skills"
@@ -488,12 +509,8 @@ def _refusal(dest: Path, target_root: Path, memory_root: Path) -> str | None:
     return None
 
 
-def _provenance_id(data: bytes) -> str | None:
-    """只认紧挨 frontmatter 结束的那一行。正文里相同字样不算。
-
-    定位这一行时把 CRLF / 裸 CR 收成 LF。字节是否相同仍用原文比较：
-    同一 id 但换行不同是 updated，不是 foreign_file。
-    """
+def _parse_exported_file(data: bytes) -> tuple[tuple[str, str, str], bytes, bool] | None:
+    """解析导出文件的溯源行与正文。只认紧挨 frontmatter 结束的那一行。"""
     try:
         text = data.decode("utf-8")
     except UnicodeError:
@@ -504,11 +521,22 @@ def _provenance_id(data: bytes) -> str | None:
     parts = logical.split("---\n", 2)
     if len(parts) < 3:
         return None
-    line = parts[2].split("\n", 1)[0]
+    line, _sep, body = parts[2].partition("\n")
     matched = _PROVENANCE_RE.match(line)
     if matched is None:
         return None
-    return matched.group(1)
+    prov = (matched.group(1), matched.group(2), matched.group(3))
+    return prov, body.encode("utf-8"), b"\r" in data
+
+
+def _provenance_info(data: bytes) -> tuple[str, str, str] | None:
+    parsed = _parse_exported_file(data)
+    return parsed[0] if parsed is not None else None
+
+
+def _provenance_id(data: bytes) -> str | None:
+    info = _provenance_info(data)
+    return info[0] if info is not None else None
 
 
 def _classify(dest: Path, rendered: bytes, mem_id: str, replace: bool) -> tuple[str, str | None]:
@@ -685,6 +713,132 @@ def apply_export(
     if failed is not None:
         report["failed"] = failed
     return report
+
+
+def inspect_export_drift(
+    store: _ExportStore,
+    *,
+    target: str,
+    workspace: str | None = None,
+    out: str | None = None,
+    ns: str = "_shared",
+    reader: str | None = None,
+    project: str | None = None,
+    min_uses: int = DEFAULT_MIN_USES,
+    min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+) -> dict[str, Any]:
+    """只读漂移巡检。不创建、修改或删除宿主文件；跨命名空间文件跳过。"""
+    _gate(store, ns, reader, project)
+    resolved = resolve_target(target, workspace, out)
+    root_refusal = _refusal(resolved.root, resolved.root, store.root)
+    if root_refusal is not None:
+        raise ValueError(root_refusal)
+
+    counts: dict[str, int] = {
+        "in_sync": 0,
+        "outdated": 0,
+        "stale_source": 0,
+        "foreign": 0,
+    }
+    if not resolved.root.exists():
+        return {
+            "ns": ns,
+            "target": target,
+            "root": str(resolved.root),
+            "counts": counts,
+            "entries": [],
+        }
+
+    eligible, skipped = _collect(store, ns, reader, project, min_uses, min_confidence)
+    eligible_by_id = {mem.id: mem for mem in eligible}
+    skipped_reason_by_id = {str(row["id"]): str(row["reason"]) for row in skipped}
+
+    entries: list[DriftEntry] = []
+    for skill_file in sorted(resolved.root.glob("*/SKILL.md")):
+        if not skill_file.is_file():
+            continue
+        file_refusal = _refusal(skill_file, resolved.root, store.root)
+        if file_refusal is not None:
+            raise ValueError(file_refusal)
+        parsed = _parse_exported_file(skill_file.read_bytes())
+        if parsed is None:
+            entry = DriftEntry(
+                path=skill_file,
+                state="foreign",
+                source_id=None,
+                key=None,
+                reason="missing_provenance",
+            )
+            entries.append(entry)
+            counts["foreign"] += 1
+            continue
+
+        (prov_id, prov_ns, prov_key), body_bytes, has_cr = parsed
+        if prov_ns != ns:
+            continue
+
+        mem = eligible_by_id.get(prov_id)
+        if mem is None:
+            reason = skipped_reason_by_id.get(prov_id, "missing_or_forgotten")
+            entry = DriftEntry(
+                path=skill_file,
+                state="stale_source",
+                source_id=prov_id,
+                key=prov_key,
+                reason=reason,
+            )
+            entries.append(entry)
+            counts["stale_source"] += 1
+            continue
+
+        expected_body = (
+            mem.content if mem.content.endswith("\n") else mem.content + "\n"
+        ).encode("utf-8")
+        if mem.key != prov_key:
+            entry = DriftEntry(
+                path=skill_file,
+                state="outdated",
+                source_id=prov_id,
+                key=prov_key,
+                reason="key_changed",
+            )
+            counts["outdated"] += 1
+        elif body_bytes != expected_body:
+            entry = DriftEntry(
+                path=skill_file,
+                state="outdated",
+                source_id=prov_id,
+                key=prov_key,
+                reason="content_changed",
+            )
+            counts["outdated"] += 1
+        elif has_cr:
+            entry = DriftEntry(
+                path=skill_file,
+                state="outdated",
+                source_id=prov_id,
+                key=prov_key,
+                reason="line_endings_changed",
+            )
+            counts["outdated"] += 1
+        else:
+            entry = DriftEntry(
+                path=skill_file,
+                state="in_sync",
+                source_id=prov_id,
+                key=prov_key,
+                reason=None,
+            )
+            counts["in_sync"] += 1
+        entries.append(entry)
+
+    return {
+        "ns": ns,
+        "target": target,
+        "root": str(resolved.root),
+        "counts": counts,
+        "entries": [entry.to_dict() for entry in entries],
+    }
 
 
 # 跳过原因优先级导出给测试核对，避免测试再抄一份容易漂移的元组。

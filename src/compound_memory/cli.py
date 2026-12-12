@@ -22,6 +22,7 @@ from .skill_export import (
     MAX_DESCRIPTION_CHARS,
     SUPPORTED_TARGETS,
     apply_export,
+    inspect_export_drift,
     list_candidates,
 )
 from .storage import DISTILL_DUP_SIM_THRESHOLD, MEMORY_TYPES, MemoryStore, PROMOTION_USES_THRESHOLD, default_root
@@ -506,6 +507,23 @@ def cmd_skill_export_apply(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_skill_export_status(args: argparse.Namespace) -> int:
+    """只读漂移巡检。不写宿主目录，不改记忆库。"""
+    report = inspect_export_drift(
+        _open_store(args),
+        target=args.target,
+        workspace=args.workspace,
+        out=args.out,
+        ns=args.ns,
+        reader=args.reader,
+        project=args.project,
+        min_uses=args.min_uses,
+        min_confidence=args.min_confidence,
+    )
+    _emit(report)
+    return 0
+
+
 def cmd_health_trend(args: argparse.Namespace) -> int:
     # 读面纯文件读：不开 store（无 git/锁/索引副作用）；空态是显式结果而非失败。
     # 锚定日因此与 snapshot 的 store.today() 是两源——不开 store 是读面的设计决策，
@@ -942,6 +960,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="classify paths and print sha256 without creating directories or files",
     )
     p.set_defaults(func=cmd_skill_export_apply)
+
+    p = sub.add_parser(
+        "skill-export-status",
+        help="inspect host SKILL.md files for drift against in-store skills (read-only)",
+        description="Read-only drift inspection for host SKILL.md files (ADR-0014). "
+        "Classifies each <target_root>/*/SKILL.md as in_sync, outdated, stale_source, or foreign "
+        "without creating, modifying, or deleting any file. Files with provenance belonging to a "
+        "different --ns are skipped. Private agent-* namespaces require --reader. Not an MCP tool.",
+    )
+    p.add_argument("--target", required=True, choices=list(SUPPORTED_TARGETS))
+    p.add_argument("--workspace", default=None, help="existing absolute workspace for project-scoped targets")
+    p.add_argument("--out", default=None, help="absolute directory for target=dir")
+    p.add_argument("--ns", default="_shared")
+    p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
+    p.add_argument(
+        "--project",
+        default=None,
+        help="exact project slug, same axis as skill-export. Does not fall back to COMPOUND_MEMORY_PROJECT.",
+    )
+    p.add_argument("--min-uses", type=int, default=DEFAULT_MIN_USES, help="export gate passed through")
+    p.add_argument(
+        "--min-confidence",
+        type=float,
+        default=DEFAULT_MIN_CONFIDENCE,
+        help="export gate passed through",
+    )
+    p.set_defaults(func=cmd_skill_export_status)
     return parser
 
 
