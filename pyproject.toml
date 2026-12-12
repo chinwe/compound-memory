@@ -71,8 +71,13 @@ ignore_missing_imports = true
 module = [
     "compound_memory.storage.validation",
     "compound_memory.storage.paths",
+    "compound_memory.storage.locking",
+    "compound_memory.storage.files",
     "compound_memory.server",
     "compound_memory.skill_export",
+    "compound_memory.ops",
+    "compound_memory.model",
+    "compound_memory.scoring",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true
