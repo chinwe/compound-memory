@@ -68,7 +68,10 @@ class TestBuildSteps:
             "check_git_calls",
             "validate_plugins",
             "equivalence_smoke",
+            "eval_retrieval",
         ]
+        assert "--baseline" in steps[-1].cmd
+        assert "--quiet" in steps[-1].cmd
         assert "--no-incremental" in steps[0].cmd
         assert "src/compound_memory" in steps[0].cmd
 
@@ -79,6 +82,7 @@ class TestBuildSteps:
             "check_git_calls",
             "validate_plugins",
             "equivalence_smoke",
+            "eval_retrieval",
             "pytest_fast",
         ]
         assert "tests/contracts/" in default_steps[-1].cmd
@@ -99,6 +103,7 @@ class TestBuildSteps:
             "check_git_calls",
             "validate_plugins",
             "equivalence_smoke",
+            "eval_retrieval",
         ]
         assert "tests/" in base_steps[0].cmd
 
@@ -114,6 +119,7 @@ class TestBuildSteps:
             "check_git_calls",
             "validate_plugins",
             "equivalence_smoke",
+            "eval_retrieval",
             "wheel_smoke",
         ]
         assert wheel_steps[-1].cmd[0] == "bash"
@@ -132,7 +138,7 @@ class TestLoopRunner:
         assert report["verdict"] == "VERIFIED"
         assert len(report["iterations"]) == 1
         assert report["failed_steps"] == []
-        assert calls == ["mypy", "check_git_calls", "validate_plugins", "equivalence_smoke"]
+        assert calls == ["mypy", "check_git_calls", "validate_plugins", "equivalence_smoke", "eval_retrieval"]
 
     def test_loop_exhausts_max_iters_as_not_verified(self) -> None:
         on_fail_calls: list[str] = []
@@ -157,6 +163,7 @@ class TestLoopRunner:
             "check_git_calls",
             "validate_plugins",
             "equivalence_smoke",
+            "eval_retrieval",
         ]
 
     def test_loop_recovers_after_on_fail_cmd(self) -> None:

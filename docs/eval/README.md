@@ -172,3 +172,25 @@ uv run python scripts/eval_stats_snapshot.py --root "$COMPOUND_MEMORY_ROOT"
 | `failure` 被记下来 | TEMPLATE 的 `feedback_outcome` 为 `failure` 或 `contradiction`；`explain` 的对应计数 ≥1；负向题 `negative-timeout-60s` 与 `negative-poetry` 各有一份 B | 全是 `success`；`uses` 上升但 `failure_count` 仍是 0 |
 
 三条一起出现，才够把一次核对说成「这套题上，记忆改变了做法，并且错记忆没有被记成成功」。缺任何一条，对外只说「能跑」或「记录不完整」。
+
+## 检索回归门禁（Shape A）
+
+仓库内置了一套确定性双语检索基准 [`benchmarks/retrieval-suite.yaml`](benchmarks/retrieval-suite.yaml)。它固定时钟日期，覆盖五种记忆类型、两种教训角色、项目作用域、过期与归档排除以及负例误召回检查。
+
+常用命令：
+
+```bash
+# 运行基线回归检查（verify.py 的 checks 阶段默认执行）
+uv run python scripts/eval_retrieval.py --baseline docs/eval/results/retrieval-baseline.json
+
+# 生成或刷新基线 JSON
+uv run python scripts/eval_retrieval.py --out docs/eval/results/retrieval-baseline.json
+
+# 运行只读排序参数消融对比
+uv run python scripts/eval_retrieval.py --sweep
+
+# 尝试本地向量模型（无本地缓存时自动跳过并标记 vector_skipped）
+uv run python scripts/eval_retrieval.py --vector --json
+```
+
+回归门禁默认允许 `mrr@5` 与 `recall@3` / `recall@5` 最多下降 `0.02`，不允许负例误召回率或禁用条目命中数上升。

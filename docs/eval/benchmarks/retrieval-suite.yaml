@@ -1,0 +1,515 @@
+# Deterministic bilingual retrieval benchmark for compound-memory (Shape A).
+# Fixed clock date keeps recency and valid_until filtering reproducible.
+now: "2026-10-20"
+
+memories:
+  # --- Facts (global) ---
+  - key: webhook-timeout-10s
+    type: fact
+    content: "Webhook delivery handlers have a hard 10s platform timeout. Keep downstream calls under 8s."
+    created: "2026-09-10"
+    last_used: "2026-10-05"
+    confidence: 0.85
+    uses: 4
+
+  - key: jwt-clock-skew-leeway
+    type: fact
+    content: "JWT 验签允许 30 秒时钟偏移 (clock skew leeway), 超过即拒绝 token。"
+    created: "2026-08-20"
+    last_used: "2026-09-25"
+    confidence: 0.80
+    uses: 3
+
+  - key: postgres-connection-cap
+    type: fact
+    content: "主库 PostgreSQL 单实例最大连接数上限是 200, 连接池需通过 PgBouncer 复用。"
+    created: "2026-07-15"
+    last_used: "2026-09-12"
+    confidence: 0.85
+    uses: 5
+
+  - key: grpc-max-message-size
+    type: fact
+    content: "Default gRPC max receive message size is 4MB; batch export endpoints raise it to 16MB."
+    created: "2026-08-01"
+    last_used: "2026-09-18"
+    confidence: 0.75
+    uses: 2
+
+  - key: object-storage-lifecycle
+    type: fact
+    content: "对象存储临时导出桶开启 7 天自动过期清理策略, 不要存放长期审计归档。"
+    created: "2026-09-02"
+    confidence: 0.70
+    uses: 1
+
+  - key: rate-limit-header-format
+    type: fact
+    content: "公共 API 限流响应统一返回 Retry-After 秒数与 X-RateLimit-Remaining 头部。"
+    created: "2026-09-28"
+    last_used: "2026-10-12"
+    confidence: 0.80
+    uses: 2
+
+  - key: unicode-nfc-normalization
+    type: fact
+    content: "Filename deduplication normalizes UTF-8 paths to NFC before hashing."
+    created: "2026-09-05"
+    confidence: 0.70
+    uses: 1
+
+  # --- Decisions & Avoids (global) ---
+  - key: avoid-raw-sql-concat
+    type: decision
+    lesson_role: avoid
+    content: "禁止在查询构建器里用字符串拼接原始 SQL, 必须使用参数化绑定防止注入。"
+    created: "2026-08-10"
+    last_used: "2026-10-08"
+    confidence: 0.90
+    uses: 6
+
+  - key: avoid-global-mutable-cache
+    type: decision
+    lesson_role: avoid
+    content: "Avoid module-level mutable dict caches without lock or TTL in async workers."
+    created: "2026-08-18"
+    last_used: "2026-10-01"
+    confidence: 0.85
+    uses: 4
+
+  - key: avoid-blocking-io-eventloop
+    type: decision
+    lesson_role: avoid
+    content: "禁止在 asyncio 事件循环线程直接调用同步 requests 或阻塞磁盘刷写, 需切到线程池。"
+    created: "2026-09-14"
+    last_used: "2026-10-14"
+    confidence: 0.88
+    uses: 5
+
+  - key: use-ulid-for-event-ids
+    type: decision
+    content: "Distributed audit events use ULID identifiers for monotonic sorting without a central sequence."
+    created: "2026-07-22"
+    last_used: "2026-09-30"
+    confidence: 0.82
+    uses: 3
+
+  - key: use-structured-json-logs
+    type: decision
+    content: "生产服务日志统一输出单行 JSON, 必须携带 trace_id 与 service 字段。"
+    created: "2026-09-01"
+    last_used: "2026-10-10"
+    confidence: 0.85
+    uses: 4
+
+  - key: use-idempotency-key-header
+    type: decision
+    content: "Write endpoints accept an Idempotency-Key header stored in Redis for 24 hours."
+    created: "2026-09-19"
+    last_used: "2026-10-11"
+    confidence: 0.80
+    uses: 2
+
+  # --- Insights & Lessons (global) ---
+  - key: lesson-retry-with-jitter
+    type: insight
+    lesson_role: lesson
+    content: "指数退避重试必须加随机抖动 (full jitter), 否则下游恢复瞬间会触发惊群雪崩。"
+    created: "2026-08-25"
+    last_used: "2026-10-09"
+    confidence: 0.85
+    uses: 4
+
+  - key: lesson-backfill-batch-throttle
+    type: insight
+    lesson_role: lesson
+    content: "Large table backfills should commit in 500-row batches with sleep throttling to avoid replication lag."
+    created: "2026-09-03"
+    last_used: "2026-10-04"
+    confidence: 0.80
+    uses: 3
+
+  - key: lesson-circuit-breaker-half-open
+    type: insight
+    lesson_role: lesson
+    content: "熔断器进入 half-open 探测状态时只放行少量探测请求, 避免故障节点再次被打满。"
+    created: "2026-09-17"
+    last_used: "2026-10-15"
+    confidence: 0.82
+    uses: 3
+
+  - key: insight-cache-stampede-singleflight
+    type: insight
+    content: "热点缓存失效时使用 singleflight 合并同 key 回源请求, 可将数据库瞬时 QPS 压低 90%。"
+    created: "2026-09-11"
+    confidence: 0.72
+    uses: 2
+
+  - key: insight-canary-metric-lag
+    type: insight
+    content: "Canary error-rate alerts lag by 2 minutes due to metrics scrape interval; wait 5 minutes before promoting."
+    created: "2026-09-22"
+    confidence: 0.70
+    uses: 1
+
+  # --- Skills (global) ---
+  - key: skill-zero-downtime-migration
+    type: skill
+    content: "零停机改表流程: 先加可空列, 双写回填历史数据, 再切读并最后删除旧列 (expand-and-contract)。"
+    created: "2026-08-12"
+    last_used: "2026-10-07"
+    confidence: 0.90
+    uses: 5
+
+  - key: skill-flamegraph-cpu-triage
+    type: skill
+    content: "CPU profiling checklist: capture 30s py-spy flamegraph, isolate hot frames, verify lock contention before optimizing."
+    created: "2026-09-06"
+    last_used: "2026-10-03"
+    confidence: 0.80
+    uses: 2
+
+  - key: skill-incident-postmortem-format
+    type: skill
+    content: "故障复盘模板: 时间线、根因分析、影响面量化、三条可验证的预防动作, 不追责个人。"
+    created: "2026-09-15"
+    confidence: 0.78
+    uses: 2
+
+  - key: skill-tls-cert-rotation
+    type: skill
+    content: "TLS certificate rotation runbook: upload new leaf chain, reload ingress gracefully, verify OCSP stapling."
+    created: "2026-09-29"
+    confidence: 0.76
+    uses: 1
+
+  # --- Episodes (global) ---
+  - key: episode-redis-pool-exhausted
+    type: episode
+    content: "2026-10-02 压测事故: Redis 连接池耗尽, 原因是未释放 pubsub 订阅连接导致泄漏。"
+    created: "2026-10-02"
+    last_used: "2026-10-06"
+    confidence: 0.65
+    uses: 2
+
+  - key: episode-dns-cache-stale
+    type: episode
+    content: "Oct 10 incident: stale JVM DNS cache kept routing traffic to a terminated upstream IP for 20 minutes."
+    created: "2026-10-10"
+    confidence: 0.60
+    uses: 1
+
+  - key: episode-kafka-rebalance-storm
+    type: episode
+    content: "2026-10-15 消费者组持续 rebalance, 排查发现单条消息处理超 max.poll.interval.ms。"
+    created: "2026-10-15"
+    confidence: 0.68
+    uses: 1
+
+  # --- Project-scoped memories ---
+  - key: gateway-mtls-client-header
+    type: fact
+    project: gateway-core
+    content: "gateway-core 边缘网关在双向 TLS 校验后通过 X-Client-Cert-SHA256 向下游透传客户端指纹。"
+    created: "2026-09-20"
+    last_used: "2026-10-16"
+    confidence: 0.85
+    uses: 3
+
+  - key: gateway-keepalive-idle-65s
+    type: decision
+    project: gateway-core
+    content: "gateway-core upstream keepalive idle timeout is 65s, strictly higher than load balancer 60s idle timeout."
+    created: "2026-09-21"
+    last_used: "2026-10-14"
+    confidence: 0.88
+    uses: 4
+
+  - key: gateway-avoid-regex-rewrite
+    type: decision
+    lesson_role: avoid
+    project: gateway-core
+    content: "gateway-core 路由层禁止使用回溯型正则重写路径, 防止长 URL 触发 CPU 飙升。"
+    created: "2026-09-25"
+    confidence: 0.80
+    uses: 2
+
+  - key: billing-ledger-integer-cents
+    type: decision
+    project: billing-worker
+    content: "billing-worker 账本金额一律以整数分 (int64 cents) 存储与结算, 禁止浮点数运算。"
+    created: "2026-09-18"
+    last_used: "2026-10-13"
+    confidence: 0.92
+    uses: 5
+
+  - key: billing-invoice-retry-queue
+    type: fact
+    project: billing-worker
+    content: "billing-worker failed invoice PDF jobs move to dead-letter queue billing-dlq after 5 attempts."
+    created: "2026-09-24"
+    confidence: 0.78
+    uses: 2
+
+  - key: billing-lesson-tax-rounding
+    type: insight
+    lesson_role: lesson
+    project: billing-worker
+    content: "billing-worker 税额四舍五入必须在行项目汇总后按 banker rounding 执行, 避免分差对账失败。"
+    created: "2026-10-01"
+    confidence: 0.80
+    uses: 2
+
+  - key: indexer-shard-merge-window
+    type: skill
+    project: search-indexer
+    content: "search-indexer segment force-merge runs only during UTC 02:00-04:00 maintenance window."
+    created: "2026-09-27"
+    confidence: 0.75
+    uses: 1
+
+  # --- Matthew effect / recency / confidence pairs & distractors ---
+  - key: distractor-highconf-config-audit
+    type: fact
+    content: "季度配置巡检规范: 每次发布前检查默认超时配置与监控告警阈值是否完整。"
+    created: "2026-10-19"
+    last_used: "2026-10-19"
+    confidence: 0.98
+    uses: 18
+
+  - key: target-lowconf-grpc-deadline
+    type: insight
+    content: "gRPC deadline propagation: 下游超时预算必须从入口 context deadline 扣减网络 RTT, 不可写死默认超时。"
+    created: "2026-06-05"
+    confidence: 0.45
+    uses: 0
+
+  - key: distractor-highconf-pool-note
+    type: decision
+    content: "运维基线: 所有连接池参数变更必须经过配置评审并记录变更单号。"
+    created: "2026-10-18"
+    last_used: "2026-10-19"
+    confidence: 0.97
+    uses: 15
+
+  - key: target-old-hikari-leak-threshold
+    type: fact
+    content: "HikariCP leakDetectionThreshold 设为 15000ms 可在连接池耗尽前捕获未关闭的事务连接。"
+    created: "2026-05-10"
+    confidence: 0.48
+    uses: 0
+
+  - key: recency-old-deploy-freeze
+    type: fact
+    content: "发布冻结窗口规范: 每周五 17:00 后禁止常规版本上线, 仅允许紧急热修复。"
+    created: "2026-01-10"
+    last_used: "2026-01-15"
+    confidence: 0.75
+    uses: 1
+
+  - key: recency-fresh-deploy-freeze
+    type: fact
+    content: "发布冻结窗口规范: 每周五 17:00 后禁止常规版本上线, 仅允许紧急热修复并需值班审批。"
+    created: "2026-10-18"
+    last_used: "2026-10-19"
+    confidence: 0.75
+    uses: 1
+
+  # --- Expired & archived memories (must never be retrieved) ---
+  - key: expired-promo-rate-override
+    type: fact
+    content: "临时大促限流白名单: 促销接口 QPS 上限临时放宽至 5000, 活动结束立即恢复。"
+    created: "2026-09-01"
+    valid_until: "2026-10-01"
+    confidence: 0.95
+    uses: 6
+
+  - key: expired-beta-feature-flag
+    type: decision
+    content: "Enable beta-vector-v1 flag for staging canary cluster during September trial."
+    created: "2026-09-05"
+    valid_until: "2026-09-30"
+    confidence: 0.90
+    uses: 4
+
+  - key: archived-legacy-soap-bridge
+    type: fact
+    content: "Legacy SOAP XML bridge endpoint listens on port 8443 with basic auth credentials."
+    created: "2026-06-01"
+    confidence: 0.90
+    uses: 5
+    archived: true
+
+  - key: archived-old-jenkins-runner
+    type: skill
+    content: "旧版 Jenkins 构建机清理磁盘脚本位于 /var/ci/prune-workspace.sh。"
+    created: "2026-05-20"
+    confidence: 0.85
+    uses: 3
+    archived: true
+
+queries:
+  # --- Category 1: exact-key (5 queries) ---
+  - id: q-exact-webhook-timeout
+    category: exact-key
+    query: "webhook-timeout-10s"
+    expected_keys: ["webhook-timeout-10s"]
+
+  - id: q-exact-ulid-decision
+    category: exact-key
+    query: "use-ulid-for-event-ids"
+    expected_keys: ["use-ulid-for-event-ids"]
+
+  - id: q-exact-zero-downtime
+    category: exact-key
+    query: "skill-zero-downtime-migration"
+    expected_keys: ["skill-zero-downtime-migration"]
+
+  - id: q-exact-idempotency-header
+    category: exact-key
+    query: "use-idempotency-key-header Redis"
+    expected_keys: ["use-idempotency-key-header"]
+
+  - id: q-exact-kafka-rebalance
+    category: exact-key
+    query: "episode-kafka-rebalance-storm"
+    expected_keys: ["episode-kafka-rebalance-storm"]
+
+  # --- Category 2: bilingual-lexical (6 queries) ---
+  - id: q-bi-jwt-leeway
+    category: bilingual-lexical
+    query: "JWT clock skew leeway 验签"
+    expected_keys: ["jwt-clock-skew-leeway"]
+
+  - id: q-bi-retry-jitter
+    category: bilingual-lexical
+    query: "exponential backoff full jitter 惊群"
+    expected_keys: ["lesson-retry-with-jitter"]
+
+  - id: q-bi-singleflight-cache
+    category: bilingual-lexical
+    query: "cache stampede singleflight 热点缓存"
+    expected_keys: ["insight-cache-stampede-singleflight"]
+
+  - id: q-bi-expand-contract
+    category: bilingual-lexical
+    query: "zero downtime schema migration expand-and-contract"
+    expected_keys: ["skill-zero-downtime-migration"]
+
+  - id: q-bi-pgbouncer-pool
+    category: bilingual-lexical
+    query: "PostgreSQL PgBouncer 连接数上限"
+    expected_keys: ["postgres-connection-cap"]
+
+  - id: q-bi-cross-lang-pure-zh
+    category: bilingual-lexical
+    query: "无锁可写全局字典缓存"
+    expected_keys: ["avoid-global-mutable-cache"]
+
+  # --- Category 3: type-and-lesson-filter (5 queries) ---
+  - id: q-filter-avoid-sql
+    category: type-and-lesson-filter
+    query: "SQL 字符串拼接 注入"
+    types: ["decision"]
+    lesson_role: "avoid"
+    expected_keys: ["avoid-raw-sql-concat"]
+
+  - id: q-filter-avoid-asyncio
+    category: type-and-lesson-filter
+    query: "asyncio 阻塞 requests"
+    lesson_role: "avoid"
+    expected_keys: ["avoid-blocking-io-eventloop"]
+
+  - id: q-filter-lesson-backfill
+    category: type-and-lesson-filter
+    query: "backfill replication lag 500"
+    types: ["insight"]
+    lesson_role: "lesson"
+    expected_keys: ["lesson-backfill-batch-throttle"]
+
+  - id: q-filter-skill-flamegraph
+    category: type-and-lesson-filter
+    query: "py-spy flamegraph CPU profiling"
+    types: ["skill"]
+    expected_keys: ["skill-flamegraph-cpu-triage"]
+
+  - id: q-filter-episode-dns
+    category: type-and-lesson-filter
+    query: "stale JVM DNS cache upstream"
+    types: ["episode"]
+    expected_keys: ["episode-dns-cache-stale"]
+    forbidden_keys: ["gateway-keepalive-idle-65s"]
+
+  # --- Category 4: project-scope (4 queries) ---
+  - id: q-proj-gateway-mtls
+    category: project-scope
+    query: "X-Client-Cert-SHA256 双向 TLS"
+    project: "gateway-core"
+    expected_keys: ["gateway-mtls-client-header"]
+    forbidden_keys: ["billing-ledger-integer-cents"]
+
+  - id: q-proj-billing-cents
+    category: project-scope
+    query: "账本金额 int64 cents 结算"
+    project: "billing-worker"
+    expected_keys: ["billing-ledger-integer-cents"]
+    forbidden_keys: ["gateway-keepalive-idle-65s"]
+
+  - id: q-proj-global-no-leak
+    category: project-scope
+    query: "X-Client-Cert-SHA256"
+    expected_keys: []
+    forbidden_keys: ["gateway-mtls-client-header"]
+
+  - id: q-proj-indexer-merge
+    category: project-scope
+    query: "segment force-merge maintenance window"
+    project: "search-indexer"
+    expected_keys: ["indexer-shard-merge-window"]
+
+  # --- Category 5: matthew-recency-conf (4 queries) ---
+  - id: q-matthew-grpc-deadline
+    category: matthew-recency-conf
+    query: "gRPC context deadline RTT 超时预算"
+    expected_keys: ["target-lowconf-grpc-deadline"]
+    forbidden_keys: []
+
+  - id: q-matthew-hikari-leak
+    category: matthew-recency-conf
+    query: "HikariCP leakDetectionThreshold 连接池 事务连接"
+    expected_keys: ["target-old-hikari-leak-threshold"]
+
+  - id: q-matthew-recency-tiebreak
+    category: matthew-recency-conf
+    query: "发布冻结窗口 每周五 17:00 紧急热修复"
+    expected_keys: ["recency-fresh-deploy-freeze"]
+
+  - id: q-matthew-redis-pubsub
+    category: matthew-recency-conf
+    query: "Redis pubsub 订阅连接 连接池耗尽"
+    expected_keys: ["episode-redis-pool-exhausted"]
+
+  # --- Category 6: negative-no-hit (4 queries) ---
+  - id: q-neg-expired-promo
+    category: negative-no-hit
+    query: "大促限流白名单 5000"
+    expected_keys: []
+    forbidden_keys: ["expired-promo-rate-override"]
+
+  - id: q-neg-expired-beta-flag
+    category: negative-no-hit
+    query: "beta-vector-v1 september trial"
+    expected_keys: []
+    forbidden_keys: ["expired-beta-feature-flag"]
+
+  - id: q-neg-archived-soap
+    category: negative-no-hit
+    query: "SOAP XML bridge port 8443"
+    expected_keys: []
+    forbidden_keys: ["archived-legacy-soap-bridge"]
+
+  - id: q-neg-archived-jenkins
+    category: negative-no-hit
+    query: "Jenkins prune-workspace"
+    expected_keys: []
+    forbidden_keys: ["archived-old-jenkins-runner"]
