@@ -5,6 +5,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # macOS x64 刻意钉 1.19.2（1.25+ 已移除 macOS x86_64 wheel），其余平台已放开下限
+      - dependency-name: "onnxruntime"
 
   - package-ecosystem: github-actions
     directory: "/"
