@@ -79,6 +79,16 @@ def build_steps(
         Step("check_git_calls", [python_exe, str(repo_root / "scripts" / "check_git_calls.py")]),
         Step("validate_plugins", [python_exe, str(repo_root / "scripts" / "validate_plugins.py")]),
         Step("equivalence_smoke", [python_exe, str(repo_root / "scripts" / "equivalence_smoke.py")]),
+        Step(
+            "eval_retrieval",
+            [
+                python_exe,
+                str(repo_root / "scripts" / "eval_retrieval.py"),
+                "--baseline",
+                str(repo_root / "docs" / "eval" / "results" / "retrieval-baseline.json"),
+                "--quiet",
+            ],
+        ),
     ]
 
     if mode == "checks":
