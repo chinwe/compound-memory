@@ -18,8 +18,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from types import ModuleType
-from typing import NoReturn, Protocol
+from typing import NoReturn, Protocol, cast
 
 from .embedding import EMBED_DIM
 
@@ -44,13 +43,18 @@ _META_COLUMNS = (
 )
 
 
-def _load_api() -> ModuleType:
+class _SqliteVecModule(Protocol):
+    def load(self, db: sqlite3.Connection) -> None: ...
+    def serialize_float32(self, vector: list[float]) -> bytes: ...
+
+
+def _load_api() -> _SqliteVecModule:
     """取 sqlite_vec 模块；依赖缺失抛 VectorEngineError（引擎侧守卫单点）。"""
     if not SQLITE_VEC_OK:
         raise VectorEngineError("sqlite-vec dependency not installed")
     import sqlite_vec
 
-    return sqlite_vec
+    return cast(_SqliteVecModule, sqlite_vec)
 
 
 class VecEngine(Protocol):

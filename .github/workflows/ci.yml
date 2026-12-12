@@ -55,23 +55,9 @@ jobs:
       - name: Run tests
         run: uv run pytest tests/ -q
 
-      - name: Type check
-        # mypy 的 python_version 固定 3.13(见 pyproject),跑一次即可。
-        # 全包非 strict；validation / paths / server 由 pyproject 的
-        # per-module overrides 按 strict 等价旗标失败。不要改成全库 --strict。
+      - name: Verification checks
         if: matrix.python-version == '3.13' && matrix.os == 'ubuntu-latest'
-        run: uv run mypy src/compound_memory/
-
-      - name: Git call shape check
-        # _git 调用点必须显式传 check=(scripts/check_git_calls.py,同 pre-commit 本地层)
-        if: matrix.python-version == '3.13' && matrix.os == 'ubuntu-latest'
-        run: uv run python scripts/check_git_calls.py
-
-      - name: Marketplace plugin check
-        # 市场与插件文件无测试覆盖：catalog↔manifest 一致性、组件路径、hook 引用
-        # 全是机械断言（scripts/validate_plugins.py，版本漂移坑见 #92）。
-        if: matrix.python-version == '3.13' && matrix.os == 'ubuntu-latest'
-        run: uv run python scripts/validate_plugins.py
+        run: uv run python scripts/verify.py --mode checks
 
       - name: Wheel smoke test
         # 纯 wheel（无 dev/vec extra）必须可安装，CLI 与 server 可跑。
