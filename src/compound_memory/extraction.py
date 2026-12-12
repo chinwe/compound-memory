@@ -38,17 +38,29 @@ insight 候选；提供 store 时对 _shared 做词面去重标注（likely_dup_
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Literal
+from typing import Any, Literal
 
+from .model import MEMORY_TYPES
 from .scoring import doc_text, tokenize
 from .storage import MemoryStore
+from .storage.validation import (
+    check_content_size,
+    check_key,
+    check_lesson_role,
+    check_ns,
+    check_ns_owner,
+    check_project,
+    resolve_identity,
+)
 
 SuggestedType = Literal["fact", "insight", "decision"]
 LessonRole = Literal["lesson", "avoid"]
@@ -436,16 +448,23 @@ def _match_pattern(sentence: str) -> tuple[str, str] | None:
     return matched.memory_type, matched.signal
 
 
-def _dup_of(store: MemoryStore, quote: str) -> str | None:
-    """库内（仅 _shared）复述标注：查询 token 被单条条目覆盖率最高者达阈值即标注。
+def _dup_of(
+    store: MemoryStore,
+    quote: str,
+    *,
+    ns: str = "_shared",
+    reader: str | None = None,
+    project: str | None = None,
+) -> str | None:
+    """库内复述标注：查询 token 被单条条目覆盖率最高者达阈值即标注。
 
-    私有 ns 无身份不读（访问控制不变量）；覆盖率低于阈值返回 None——漏标由
-    Agent 自行 search 兜底，扫描器不静默吞候选。
+    默认仅扫 _shared（私有 ns 无身份不读，访问控制不变量）；extract_apply
+    传入目标 ns/reader/project 以匹配同作用域已有记忆。
     """
     q_tokens = set(tokenize(quote))
     if not q_tokens:
         return None
-    candidates = store.lexical_candidates(sorted(q_tokens), {"_shared"})
+    candidates = store.lexical_candidates(sorted(q_tokens), {ns}, reader=reader, project=project)
     best_id, best_cov = None, 0.0
     for mem in candidates:
         coverage = len(q_tokens & set(tokenize(doc_text(mem)))) / len(q_tokens)
@@ -648,7 +667,46 @@ def detect_transcript_kind(path: Path) -> str:
     return "unsupported"
 
 
-def extract(transcript: Path, store: MemoryStore) -> dict[str, Any]:
+_ISO_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+_RELATIVE_DAYS_RE = re.compile(r"^([0-9]+)[dD]$")
+
+
+def parse_since_cutoff(since: str, today: dt.date) -> dt.date:
+    """Parse YYYY-MM-DD or <N>d (N >= 0) relative to today into a cutoff date."""
+    raw = since.strip()
+    if not raw:
+        raise ValueError("since must be YYYY-MM-DD or <N>d (e.g. 7d), got empty string")
+    if _ISO_DATE_RE.match(raw):
+        try:
+            return dt.date.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError(f"invalid since date: {since!r}") from exc
+    rel = _RELATIVE_DAYS_RE.match(raw)
+    if rel is not None:
+        days = int(rel.group(1))
+        try:
+            return today - dt.timedelta(days=days)
+        except OverflowError as exc:
+            raise ValueError(f"since window out of range: {since!r}") from exc
+    raise ValueError(f"since must be YYYY-MM-DD or <N>d (e.g. 7d), got: {since!r}")
+
+
+def _resolve_since(since: str | None, store: MemoryStore) -> dt.date | None:
+    if since is None:
+        return None
+    return parse_since_cutoff(since, dt.date.fromisoformat(store.today()))
+
+
+def _mtime_date(path: Path) -> dt.date:
+    return dt.date.fromtimestamp(path.stat().st_mtime)
+
+
+def extract(
+    transcript: Path,
+    store: MemoryStore,
+    *,
+    since: str | None = None,
+) -> dict[str, Any]:
     """入口：单文件按内容形态分派（目录走批量扫），解析、扫描、清单落
     <root>/extract/last-candidates.json。
 
@@ -656,14 +714,25 @@ def extract(transcript: Path, store: MemoryStore) -> dict[str, Any]:
     摘录，不进记忆库的审计史；返回摘要供 CLI 打印。
     """
     if transcript.is_dir():
-        return extract_dir(transcript, store)
+        return extract_dir(transcript, store, since=since)
+    cutoff = _resolve_since(since, store)
     kind = detect_transcript_kind(transcript)
     host = _host_for(kind)
     if host is None:
         raise ValueError(unsupported_hint(transcript))
+    if cutoff is not None and _mtime_date(transcript) < cutoff:
+        return _write_manifest(
+            store,
+            transcript,
+            kind,
+            [],
+            [],
+            extra={"since": cutoff.isoformat(), "skipped_before_since": True},
+        )
     texts = host.parser(transcript)
     candidates = scan_texts(texts, store=store)
-    return _write_manifest(store, transcript, kind, texts, candidates)
+    extra = {"since": cutoff.isoformat()} if cutoff is not None else None
+    return _write_manifest(store, transcript, kind, texts, candidates, extra=extra)
 
 
 def _write_manifest(
@@ -702,6 +771,8 @@ def extract_dir(
     root: Path,
     store: MemoryStore,
     max_sessions: int = EXTRACT_MAX_SESSIONS,
+    *,
+    since: str | None = None,
 ) -> dict[str, Any]:
     """批量扫一个宿主日志目录。
 
@@ -717,25 +788,33 @@ def extract_dir(
 
     **覆盖面不静默**（dsh v3 教训：glob 窄于现实时 44% 会话静默漏扫）：summary
     附 skipped 观测——目录里全部 jsonl/zstd 与已解析集合做差，按 subagents /
-    unsupported-kind / outside-batch-globs 归因（明细截断到 SKIP_LIST_MAX，
-    skipped_total 仍如实计数）；触达 max_sessions 上限时的余量同样计入
-    outside-batch-globs。
+    unsupported-kind / before-since / outside-batch-globs 归因（明细截断到
+    SKIP_LIST_MAX，skipped_total 仍如实计数）。
 
     跨会话合并去重后再扫（同一句话在多会话复述），单会话上限由
     scan_texts 的 MAX_CANDIDATES 兜底。
     """
+    cutoff = _resolve_since(since, store)
     paths: set[Path] = set()
     # 批量 glob 来自 HOSTS 表（dsh v3 双代文件名教训在表内注释）——新宿主自动被批量吃到
     for spec in HOSTS:
         for pattern in spec.dir_globs:
             paths.update(root.glob(pattern))
+    # Newest-modified first so max_sessions prioritizes recent sessions over lexicographically oldest ones.
+    ordered_paths = sorted(paths, key=lambda p: (-p.stat().st_mtime, p.as_posix()))
     texts: list[str] = []
     sessions = 0
     unsupported: set[Path] = set()
     subagent_files: set[Path] = set()
-    for log in sorted(paths):
+    before_since: set[Path] = set()
+    for log in ordered_paths:
         if "subagents" in log.parts:
             subagent_files.add(log)
+            continue
+        if cutoff is not None and _mtime_date(log) < cutoff:
+            before_since.add(log)
+            continue
+        if sessions >= max_sessions:
             continue
         host = _host_for(detect_transcript_kind(log))
         if host is None:
@@ -743,25 +822,212 @@ def extract_dir(
             continue
         texts.extend(host.parser(log))
         sessions += 1
-        if sessions >= max_sessions:
-            break
     candidates_set = set(root.glob("**/*.jsonl")) | set(root.glob("**/*.zstd"))
     skipped: list[dict[str, str]] = [
         {"path": p.relative_to(root).as_posix(), "reason": "unsupported-kind"} for p in sorted(unsupported)
     ]
-    for p in sorted(candidates_set - paths - unsupported - subagent_files):
+    skipped.extend(
+        {"path": p.relative_to(root).as_posix(), "reason": "before-since"} for p in sorted(before_since)
+    )
+    for p in sorted(candidates_set - paths - unsupported - subagent_files - before_since):
         reason = "subagents" if "subagents" in p.parts else "outside-batch-globs"
         skipped.append({"path": p.relative_to(root).as_posix(), "reason": reason})
     skipped.sort(key=lambda item: item["path"])
     merged = _dedupe(texts)
     candidates = scan_texts(merged, store=store)
+    extra: dict[str, Any] = {"skipped": skipped[:SKIP_LIST_MAX], "skipped_total": len(skipped)}
+    if cutoff is not None:
+        extra["since"] = cutoff.isoformat()
     summary = _write_manifest(
         store,
         f"{root} (batch)",
         "batch",
         merged,
         candidates,
-        extra={"skipped": skipped[:SKIP_LIST_MAX], "skipped_total": len(skipped)},
+        extra=extra,
     )
     summary["sessions"] = sessions
     return summary
+
+
+@dataclass(frozen=True)
+class _ValidatedCandidate:
+    content: str
+    mem_type: str
+    lesson_role: str | None
+    key: str | None
+    project: str | None
+    dup_of: str | None
+
+
+def load_extract_candidates(path: Path) -> list[dict[str, Any]]:
+    """Load candidates from an extract manifest dict ({'candidates': [...]}) or a bare JSON list."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read extract-apply candidates: {path}") from exc
+    try:
+        data: Any = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"extract-apply candidates must be JSON: {exc.msg}") from exc
+    raw_items: Any
+    if isinstance(data, dict):
+        raw_items = data.get("candidates")
+        if not isinstance(raw_items, list):
+            raise ValueError("extract-apply manifest must contain a 'candidates' list")
+    elif isinstance(data, list):
+        raw_items = data
+    else:
+        raise ValueError("extract-apply candidates must be a JSON manifest object or list")
+    items: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_items):
+        if not isinstance(entry, dict):
+            raise ValueError(f"candidate[{idx}] must be a JSON object")
+        items.append(entry)
+    return items
+
+
+def _validate_candidate(
+    idx: int,
+    item: Mapping[str, Any],
+    default_project: str | None,
+) -> _ValidatedCandidate:
+    if not isinstance(item, Mapping):
+        raise ValueError(f"candidate[{idx}] must be a mapping")
+
+    raw_content = item["content"] if "content" in item and item["content"] is not None else item.get("quote")
+    if not isinstance(raw_content, str) or not raw_content.strip():
+        raise ValueError(f"candidate[{idx}] must provide non-empty string 'content' or 'quote'")
+    content = raw_content.strip()
+    check_content_size(content)
+
+    raw_type = item["type"] if "type" in item and item["type"] is not None else item.get("suggested_type")
+    if not isinstance(raw_type, str) or raw_type not in MEMORY_TYPES:
+        raise ValueError(f"candidate[{idx}] type must be one of {MEMORY_TYPES}, got: {raw_type!r}")
+
+    raw_role = item["lesson_role"] if "lesson_role" in item else item.get("suggested_lesson_role")
+    if raw_role is not None and not isinstance(raw_role, str):
+        raise ValueError(f"candidate[{idx}] lesson_role must be a string or None, got: {raw_role!r}")
+    check_lesson_role(raw_role)
+
+    raw_key = item.get("key")
+    if raw_key is not None and not isinstance(raw_key, str):
+        raise ValueError(f"candidate[{idx}] key must be a string or None, got: {raw_key!r}")
+    if raw_key == "":
+        raise ValueError(f"candidate[{idx}] key must not be an empty string")
+    check_key(raw_key)
+
+    raw_project = item["project"] if "project" in item and item["project"] is not None else default_project
+    if raw_project is not None and not isinstance(raw_project, str):
+        raise ValueError(f"candidate[{idx}] project must be a string or None, got: {raw_project!r}")
+    check_project(raw_project)
+
+    raw_dup = item.get("dup_of") or item.get("likely_dup_of")
+    if isinstance(raw_dup, str):
+        dup_of: str | None = raw_dup.strip() or None
+    elif raw_dup:
+        dup_of = str(raw_dup)
+    else:
+        dup_of = None
+
+    return _ValidatedCandidate(
+        content=content,
+        mem_type=raw_type,
+        lesson_role=raw_role,
+        key=raw_key,
+        project=raw_project,
+        dup_of=dup_of,
+    )
+
+
+def extract_apply(
+    store: MemoryStore,
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    source: str,
+    ns: str = "_shared",
+    project: str | None = None,
+    dry_run: bool = False,
+    include_dups: bool = False,
+) -> dict[str, Any]:
+    """Explicit gated write path for extraction candidates (no LLM, CLI-only)."""
+    check_ns(ns)
+    check_project(project)
+    resolved_source = resolve_identity(source, "source", store.agent_id)
+    if not isinstance(resolved_source, str) or not resolved_source.strip():
+        raise ValueError("extract-apply requires a non-empty source")
+    check_ns_owner(ns, resolved_source, role="source")
+
+    validated = [_validate_candidate(i, item, project) for i, item in enumerate(candidates)]
+
+    planned: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    admitted: list[_ValidatedCandidate] = []
+    for cand in validated:
+        dup_id: str | None = None
+        if not include_dups:
+            dup_id = cand.dup_of or _dup_of(store, cand.content, ns=ns, reader=resolved_source, project=cand.project)
+        if dup_id is not None:
+            skipped.append(
+                {
+                    "type": cand.mem_type,
+                    "content": cand.content,
+                    "key": cand.key,
+                    "project": cand.project,
+                    "lesson_role": cand.lesson_role,
+                    "reason": "already-in-store",
+                    "dup_of": dup_id,
+                }
+            )
+            continue
+        admitted.append(cand)
+        planned.append(
+            {
+                "type": cand.mem_type,
+                "content": cand.content,
+                "key": cand.key,
+                "project": cand.project,
+                "lesson_role": cand.lesson_role,
+            }
+        )
+
+    applied: list[dict[str, Any]] = []
+    if not dry_run:
+        for cand in admitted:
+            res = store.write(
+                content=cand.content,
+                type=cand.mem_type,
+                source=resolved_source,
+                ns=ns,
+                key=cand.key,
+                project=cand.project,
+                lesson_role=cand.lesson_role,
+            )
+            applied.append(
+                {
+                    "id": res["id"],
+                    "type": res["type"],
+                    "content": res["content"],
+                    "key": res["key"],
+                    "project": res["project"],
+                    "lesson_role": res["lesson_role"],
+                    "conflict": bool(res.get("conflict", False)),
+                }
+            )
+        conflicts = sum(1 for row in applied if row["conflict"])
+        summary = (
+            f"extract-apply ns={ns}: applied={len(applied)} "
+            f"skipped={len(skipped)} conflicts={conflicts}"
+        )
+    else:
+        summary = f"extract-apply ns={ns} dry-run: planned={len(planned)} skipped={len(skipped)}"
+
+    return {
+        "dry_run": dry_run,
+        "ns": ns,
+        "source": resolved_source,
+        "planned": planned,
+        "applied": applied,
+        "skipped": skipped,
+        "summary": summary,
+    }

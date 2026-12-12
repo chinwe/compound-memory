@@ -33,7 +33,7 @@ from compound_memory.cli import build_parser
 EXPECTED_COMMANDS = {
     "init", "write", "search", "get", "explain", "link", "feedback", "decay", "revive", "forget",
     "distill-plan", "distill-apply", "dream", "dream-apply", "stats", "doctor", "rebuild-index",
-    "review-queue", "review-resolve", "git-log", "extract", "health-snapshot", "health-trend",
+    "review-queue", "review-resolve", "git-log", "extract", "extract-apply", "health-snapshot", "health-trend",
     "maintain", "skill-export", "skill-export-apply", "skill-export-status",
 }
 
@@ -50,7 +50,7 @@ def _flag_consumed(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
 
 
 class TestCommandSurface:
-    def test_exactly_twenty_seven_subcommands(self):
+    def test_exactly_twenty_eight_subcommands(self):
         assert set(_subcommands(build_parser())) == EXPECTED_COMMANDS
 
 
@@ -154,6 +154,14 @@ class TestKeyFlags:
             ),
             ("review-resolve-all", ["review-resolve", "--all"]),
             ("git-log-limit", ["git-log", "--limit", "10"]),
+            ("extract-since", ["extract", "session.jsonl", "--since", "7d"]),
+            (
+                "extract-apply-flags",
+                [
+                    "extract-apply", "--candidates", "c.json", "--source", "agent-a",
+                    "--ns", "_shared", "--project", "demo", "--dry-run", "--include-dups",
+                ],
+            ),
         ],
     )
     def test_flag_exists(self, command: str, argv: list[str]):
