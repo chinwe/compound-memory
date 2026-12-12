@@ -54,8 +54,7 @@ testpaths = ["tests"]
 
 [tool.mypy]
 python_version = "3.13"
-# 全包保持非 strict。收紧只发生在下面的 per-module overrides，
-# 其余模块继续按这组宽松旗标检查（CI 同一条 mypy 命令）。
+# 顶层保持 strict = false，全包严格旗标集中在下方 per-module override（不误伤第三方 ignore_missing_imports）。
 strict = false
 warn_unused_ignores = true
 
@@ -63,38 +62,11 @@ warn_unused_ignores = true
 module = ["onnxruntime.*", "onnxruntime", "tokenizers.*", "tokenizers", "sqlite_vec.*", "sqlite_vec", "numpy.*", "numpy"]
 ignore_missing_imports = true
 
-# 渐进收紧的第一批（P1.5）：校验、路径、MCP 边界。旗标对齐 mypy --strict
-# 里可按模块设置的子集（warn_redundant_casts 在 mypy 2.x 不是 per-module
-# 旗标，写进 override 只会产生警告并被丢弃，故不放这里）。
-# 不要在本段写 strict = true——mypy 会把该键作用到全局 Options，等于整包 strict。
+# 全包 strict 等价旗标（按模块覆盖，确保未来新增模块自动受控）。
+# warn_redundant_casts 在 mypy 2.x 不是 per-module 旗标，写进 override 会产生警告并被丢弃，故不放这里。
+# 不要在本段写 strict = true——mypy 会把该键作用到全局 Options。
 [[tool.mypy.overrides]]
-module = [
-    "compound_memory.storage.validation",
-    "compound_memory.storage.paths",
-    "compound_memory.storage.locking",
-    "compound_memory.storage.files",
-    "compound_memory.storage._deps",
-    "compound_memory.storage.gitlayer",
-    "compound_memory.storage.indexing",
-    "compound_memory.storage.visibility",
-    "compound_memory.storage.writing",
-    "compound_memory.storage.lifecycle",
-    "compound_memory.storage.review",
-    "compound_memory.storage.stats",
-    "compound_memory.storage.search",
-    "compound_memory.server",
-    "compound_memory.skill_export",
-    "compound_memory.ops",
-    "compound_memory.model",
-    "compound_memory.scoring",
-    "compound_memory.extraction",
-    "compound_memory.cli",
-    "compound_memory.cli.__main__",
-    "compound_memory.cli._common",
-    "compound_memory.cli.handlers_core",
-    "compound_memory.cli.handlers_ops",
-    "compound_memory.cli.parser",
-]
+module = ["compound_memory", "compound_memory.*"]
 disallow_any_generics = true
 disallow_subclassing_any = true
 disallow_untyped_calls = true
