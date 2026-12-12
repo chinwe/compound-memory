@@ -20,19 +20,21 @@ import pytest
 from compound_memory.cli import main as cli_main
 from compound_memory.extraction import (
     MAX_CANDIDATES,
+    PATTERN_RULES,
     PITFALL_PATTERNS,
     STATEMENT_PATTERNS,
     _match_pattern,
     detect_transcript_kind,
     extract,
     extract_dir,
+    match_sentence,
     scan_texts,
     user_texts_from_claude_log,
     user_texts_from_dsh_session,
     user_texts_from_session_log,
     user_texts_from_zcode_db,
 )
-from compound_memory.model import MEMORY_TYPES
+from compound_memory.model import LESSON_ROLES, MEMORY_TYPES, TYPE_SPEC
 from compound_memory.storage import MemoryStore
 
 from conftest import CLOCK_DATE
@@ -378,6 +380,59 @@ def test_suggested_type_labels_are_backed_by_type_spec() -> None:
     labels = {_match_pattern(s)[0] for s in probes}
     assert labels, "pattern table must yield at least one suggested label"
     assert labels <= set(MEMORY_TYPES)
+    assert PATTERN_RULES
+    for rule in PATTERN_RULES:
+        assert rule.memory_type in TYPE_SPEC
+        if rule.lesson_role is not None:
+            assert rule.lesson_role in LESSON_ROLES
+
+
+def test_bilingual_pattern_rules_and_roles() -> None:
+    cands = scan_texts(
+        [
+            "We use uv for dependency management",
+            "We decided to migrate the index to sqlite-vec",
+            "Big gotcha: WAL checkpoints stall under long readers",
+            "Never use global mutable state in request handlers",
+            "我们决定用 sqlite-vec 做向量索引",
+            "不要用 pytest 内置 tmp_path，沙箱有坑",
+            "don't use global cache，线上会串租户",
+        ]
+    )
+    assert [c["suggested_type"] for c in cands] == [
+        "fact",
+        "decision",
+        "insight",
+        "insight",
+        "decision",
+        "insight",
+        "insight",
+    ]
+    assert "suggested_lesson_role" not in cands[0]
+    assert "suggested_lesson_role" not in cands[1]
+    assert "suggested_lesson_role" not in cands[2]
+    assert cands[3]["suggested_lesson_role"] == "avoid"
+    assert "suggested_lesson_role" not in cands[4]
+    assert cands[5]["suggested_lesson_role"] == "avoid"
+    assert cands[6]["suggested_lesson_role"] == "avoid"
+
+    # Explicit Chinese decision precedes generic "我用"
+    dec = match_sentence("我决定用 uv")
+    assert dec is not None and dec.memory_type == "decision" and dec.lesson_role is None
+    # Word boundaries and noisy English hits do not match
+    assert match_sentence("This delay is unavoidable in practice") is None
+    assert match_sentence("You can use whichever editor you prefer") is None
+    pref = match_sentence("We prefer ruff over flake8")
+    assert pref is not None and pref.memory_type == "fact" and pref.signal == "prefer"
+
+
+def test_english_credential_phrases_skip_and_redact() -> None:
+    assert scan_texts(["my password is secret123", "the token is demo-token-value"]) == []
+    cands = scan_texts(["We use postgres, password is demo-not-real"])
+    assert len(cands) == 1
+    assert cands[0]["suggested_type"] == "fact"
+    assert "demo-not-real" not in cands[0]["quote"]
+    assert "[REDACTED]" in cands[0]["quote"]
 
 
 def test_scan_dedup_marks_existing_memory(store: MemoryStore) -> None:

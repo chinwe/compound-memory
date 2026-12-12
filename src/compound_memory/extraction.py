@@ -45,24 +45,107 @@ import sqlite3
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Literal
 
 from .model import Memory
 from .scoring import doc_text, tokenize
 from .storage import MemoryStore
 
-# 声明类模式（用户陈述事实/偏好/环境）→ fact 候选；踩坑类 → insight 候选。
-# 面向中文宿主场景；英文会话 P0 不覆盖（模式表后续按需扩充）。
-STATEMENT_PATTERNS = (
+SuggestedType = Literal["fact", "insight", "decision"]
+LessonRole = Literal["lesson", "avoid"]
+
+
+@dataclass(frozen=True)
+class PatternRule:
+    signal: str
+    memory_type: SuggestedType
+    lesson_role: LessonRole | None
+    matcher: Callable[[str], bool]
+
+
+@dataclass(frozen=True)
+class PatternMatch:
+    signal: str
+    memory_type: SuggestedType
+    lesson_role: LessonRole | None
+
+
+def _literal_rule(
+    signal: str,
+    memory_type: SuggestedType,
+    lesson_role: LessonRole | None = None,
+) -> PatternRule:
+    return PatternRule(
+        signal=signal,
+        memory_type=memory_type,
+        lesson_role=lesson_role,
+        matcher=lambda sentence: signal in sentence,
+    )
+
+
+def _regex_rule(
+    signal: str,
+    pattern_str: str,
+    memory_type: SuggestedType,
+    lesson_role: LessonRole | None = None,
+) -> PatternRule:
+    compiled = re.compile(pattern_str, re.IGNORECASE)
+    return PatternRule(
+        signal=signal,
+        memory_type=memory_type,
+        lesson_role=lesson_role,
+        matcher=lambda sentence: compiled.search(sentence) is not None,
+    )
+
+
+STATEMENT_PATTERNS: tuple[str, ...] = (
     "我用", "我用的是", "默认用", "以后都", "记住", "偏好",
     "换成", "部署在", "装了", "升级了", "安装了", "部署了", "迁移到",
     # 密码/账号不进候选（#107）：命中后原句会落进 last-candidates.json。
     "地址是", "版本是", "端口是",
 )
-PITFALL_PATTERNS = (
+PITFALL_PATTERNS: tuple[str, ...] = (
     # 否定指令优先于泛坑描述：「不要用 X」比「有坑」信号更明确
     "不要用", "别用", "报错", "踩坑", "坑是", "有坑", "失败", "不行",
     "问题出在", "注意", "超时", "限制是",
+)
+DECISION_PATTERNS: tuple[str, ...] = (
+    "决定用", "选型用", "改用", "最终选择", "定下来用",
+)
+AVOID_PATTERNS: tuple[str, ...] = (
+    "不要用", "别用",
+)
+
+PATTERN_RULES: tuple[PatternRule, ...] = (
+    *(_literal_rule(p, "decision") for p in DECISION_PATTERNS),
+    *(_literal_rule(p, "fact") for p in STATEMENT_PATTERNS),
+    *(
+        _literal_rule(p, "insight", "avoid" if p in AVOID_PATTERNS else None)
+        for p in PITFALL_PATTERNS
+    ),
+    _regex_rule("don't use", r"\bdon['’]t\s+use\b", "insight", "avoid"),
+    _regex_rule("do not use", r"\bdo\s+not\s+use\b", "insight", "avoid"),
+    _regex_rule("never use", r"\bnever\s+use\b", "insight", "avoid"),
+    _regex_rule("avoid using", r"\bavoid\s+using\b", "insight", "avoid"),
+    _regex_rule("we decided to", r"\bwe\s+decided\s+to\b", "decision"),
+    _regex_rule("decided to use", r"\bdecided\s+to\s+use\b", "decision"),
+    _regex_rule("switched to", r"\bswitched\s+to\b", "decision"),
+    _regex_rule("going with", r"\bgoing\s+with\b", "decision"),
+    _regex_rule("we use", r"\bwe\s+use\b", "fact"),
+    _regex_rule("i use", r"\bi\s+use\b", "fact"),
+    _regex_rule("always use", r"\balways\s+use\b", "fact"),
+    _regex_rule("default to", r"\bdefault\s+to\b", "fact"),
+    _regex_rule("deployed on", r"\bdeployed\s+on\b", "fact"),
+    _regex_rule("port is", r"\bport\s+is\b", "fact"),
+    _regex_rule("version is", r"\bversion\s+is\b", "fact"),
+    _regex_rule("prefer", r"\b(?:(?:i|we)\s+prefer|prefer\s+using)\b", "fact"),
+    _regex_rule("gotcha", r"\bgotcha\b", "insight"),
+    _regex_rule("pitfall", r"\bpitfall\b", "insight"),
+    _regex_rule("root cause", r"\broot\s+cause\b", "insight"),
+    _regex_rule("failed because", r"\bfailed\s+because\b", "insight"),
+    _regex_rule("times out", r"\btimes\s+out\b", "insight"),
+    _regex_rule("limitation is", r"\blimitation\s+is\b", "insight"),
+    _regex_rule("watch out for", r"\bwatch\s+out\s+for\b", "insight"),
 )
 
 # 注入块标记：命中即整块跳过（hook 注入、系统提醒、通知、命令展开都不是用户话）
@@ -334,15 +417,24 @@ def _redact_candidate_quotes(candidates: list[dict[str, Any]]) -> list[dict[str,
     return redacted
 
 
-def _match_pattern(sentence: str) -> tuple[str, str] | None:
-    """返回 (suggested_type, signal) 或 None；statement 优先于 pitfall。"""
-    for pattern in STATEMENT_PATTERNS:
-        if pattern in sentence:
-            return "fact", pattern
-    for pattern in PITFALL_PATTERNS:
-        if pattern in sentence:
-            return "insight", pattern
+def match_sentence(sentence: str) -> PatternMatch | None:
+    """按 PATTERN_RULES 顺序匹配首条命中的规则。"""
+    for rule in PATTERN_RULES:
+        if rule.matcher(sentence):
+            return PatternMatch(
+                signal=rule.signal,
+                memory_type=rule.memory_type,
+                lesson_role=rule.lesson_role,
+            )
     return None
+
+
+def _match_pattern(sentence: str) -> tuple[str, str] | None:
+    """兼容包装：返回 (suggested_type, signal) 或 None。"""
+    matched = match_sentence(sentence)
+    if matched is None:
+        return None
+    return matched.memory_type, matched.signal
 
 
 def _dup_of(store: MemoryStore, quote: str) -> str | None:
@@ -377,21 +469,21 @@ def scan_texts(
     candidates: list[dict[str, Any]] = []
     for text in texts:
         for sentence in _sentences(text):
-            matched = _match_pattern(sentence)
+            matched = match_sentence(sentence)
             if matched is None:
                 continue
-            suggested_type, signal = matched
             # 先脱敏再截断：截断切在密钥中间会让形态匹配失败，残段仍会落盘。
             redacted = _redact_credentials(sentence)
             quote = redacted[:QUOTE_CHARS] + ("…" if len(redacted) > QUOTE_CHARS else "")
-            candidates.append(
-                {
-                    "quote": quote,
-                    "suggested_type": suggested_type,
-                    "signal": signal,
-                    "likely_dup_of": _dup_of(store, quote) if store is not None else None,
-                }
-            )
+            item: dict[str, Any] = {
+                "quote": quote,
+                "suggested_type": matched.memory_type,
+                "signal": matched.signal,
+                "likely_dup_of": _dup_of(store, quote) if store is not None else None,
+            }
+            if matched.lesson_role is not None:
+                item["suggested_lesson_role"] = matched.lesson_role
+            candidates.append(item)
             if len(candidates) >= max_items:
                 return candidates
     return candidates
