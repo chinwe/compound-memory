@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.15 - 2026-12-13
+
+- Adds a built-in, zero-LLM deterministic bilingual retrieval benchmark (`docs/eval/benchmarks/retrieval-suite.yaml`, 42 sanitized memories and 28 queries across 6 categories), `scripts/eval_retrieval.py` (`--baseline`, `--sweep`, optional `--vector`), baseline snapshot (`docs/eval/results/retrieval-baseline.json`), and wires `eval_retrieval` into `scripts/verify.py` (#134).
+- Adds a conservative single-channel lexical noise floor in `scoring.py` (`_is_lexical_noise`: for queries with `>= 4` tokens, drops lexical hits matching `<= 1` distinct query token with `similarity < 0.20`), cutting `negative_fp_rate` from `0.4000` to `0.0000` on the bilingual retrieval suite with zero recall or MRR regression (#135).
+- Updates `integrations/{claude,workbuddy,zcode}/hooks/session-start.sh` to auto-detect and inject the normalized workspace `project` slug (`COMPOUND_MEMORY_PROJECT` env or `git rev-parse --show-toplevel` basename), syncs canonical `skills/compound-memory/SKILL.md` and plugin wrapper skills with recent CLI/search features, and adds cross-platform hook tests in `tests/test_host_hooks.py` (#136).
+- Adds a write-time secret guard (`SECRET_RULES`, `detect_secret_kind`, `check_no_secrets` in `storage/validation.py`, invoked in `storage/writing.py`) blocking 7 high-confidence credential patterns before disk write and git commit without echoing raw secret values, while preserving normal technical notes and placeholder URIs (#137).
+- Adds read-only cross-host knowledge report module `src/compound_memory/report.py` and CLI-only `report` subcommand (`--ns`, `--reader`, `--format json|markdown|html`, `--top`, `--out`), rendering overview, per-host contribution matrix, top memories, and negative/review hotspots with zero-JS escaped HTML and private namespace ownership checks. Keeps exactly 5 MCP tools (#138).
+- WorkBuddy/CodeBuddy and ZCode marketplace plugins bumped to 0.1.7 for compound-memory 0.5.15 alignment. Outside the PyPI sdist and wheel.
+- Claude Code marketplace plugin bumped to 0.1.8 so marketplace clients refresh against compound-memory 0.5.15. The bundled skill stays the thin wrapper, and deep rules stay at the canonical skill URL. Outside the PyPI sdist and wheel.
+
 ## 0.5.14 - 2026-12-12
 
 - `search` and MCP `memory_search` add optional structured filters `types` (`episode` / `fact` / `insight` / `skill` / `decision`) and `lesson_role` (`lesson` / `avoid`), applied identically across lexical (BM25) and vector (KNN) candidate channels while preserving one-hop neighbors unfiltered. Lexical index cache schema bumps from v3 to v4 to store `lesson_role` (v3 caches auto-rebuild; missing keys fall back to `store.parse`). CLI `search` gains repeatable `--type` and `--lesson-role`. Keeps exactly 5 MCP tools (#130).
