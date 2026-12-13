@@ -7,12 +7,19 @@ the exact capabilities they already call, without widening into a facade protoco
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Protocol, overload
 
 from ..model import Memory
 
-__all__ = ["IdentityGateDeps", "IdentityResolveDeps", "ScanDeps"]
+__all__ = [
+    "IdentityGateDeps",
+    "IdentityResolveDeps",
+    "LockedWriteDeps",
+    "ReadByIdDeps",
+    "ScanDeps",
+]
 
 
 class IdentityResolveDeps(Protocol):
@@ -26,6 +33,15 @@ class IdentityResolveDeps(Protocol):
 class IdentityGateDeps(IdentityResolveDeps, Protocol):
     def _check_ns(self, ns: str) -> None: ...
     def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
+
+
+class ReadByIdDeps(IdentityResolveDeps, Protocol):
+    def find(self, mem_id: str) -> Memory | None: ...
+    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
+
+
+class LockedWriteDeps(ReadByIdDeps, Protocol):
+    def _write_lock(self) -> AbstractContextManager[None]: ...
 
 
 class ScanDeps(Protocol):

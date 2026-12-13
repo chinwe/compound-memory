@@ -27,7 +27,7 @@ from ..liveness import ScanWindow
 from ..model import Memory
 from ..review_queue import ReviewQueue
 from ..vector_index import VectorIndex
-from . import distill, dream as dream_mod, files, gitlayer, indexing, lifecycle, locking, paths, review, search as search_mod, stats as stats_mod, validation, writing
+from . import distill, dream as dream_mod, files, gate, gitlayer, indexing, lifecycle, locking, paths, review, search as search_mod, stats as stats_mod, validation, writing
 from .files import _unlink_file
 from .gitlayer import _git_available
 from .locking import _Batch
@@ -248,12 +248,10 @@ class MemoryStore:
         邻居带出走单点 search_mod.active_neighbors（ADR-0010 过滤面边界）：过期邻居
         不展开正文（id 仍在 links），归档邻居保留（溯源面：蒸馏产物带出归档源，
         test_distill 钉）；project 适用性按读方滤除（与 ns 脱敏先例同型——否则旁路泄漏）。"""
-        reader = self._resolve_identity(reader, "reader")
         validation.check_project(project)  # 拼错的 slug 响亮报错，不静默当全局
-        mem = self.find(mem_id)
+        mem, _reader = gate.load_for_read(self, mem_id, reader)
         if mem is None:
             return {"found": False}
-        self._check_ns_owner(mem.ns, reader)
         result = asdict(mem)
         result["found"] = True
         # links 输出同 ns 脱敏：跨 ns 遗留链不把对侧 id 暴露给本侧读者（与邻居召回同规则）
@@ -283,22 +281,15 @@ class MemoryStore:
         """双向关联两条记忆（复利来源②）。跨 ns 禁止（ValueError）；同 ns 私有记忆
         仅属主可连（agent 参数，与 feedback 同规——D1/#34：link 是最后一个无身份
         写入口，按 id 动词在锁内 find 后过门）；_shared 无需身份。"""
-        agent = self._resolve_identity(agent, "agent")
-        if id_a == id_b:
-            raise ValueError("cannot link a memory to itself")
-        with self._write_lock():  # 读-改-写全程临界区（同 feedback 的丢更新防御）
-            mem_a, mem_b = self.find(id_a), self.find(id_b)
-            missing = [mid for mid, m in ((id_a, mem_a), (id_b, mem_b)) if m is None]
+        with gate.open_pair_for_write(self, id_a, id_b, agent, role="agent") as (
+            mem_a,
+            mem_b,
+            missing,
+            _agent,
+        ):
             if missing:
                 return {"found": False, "missing": missing}
             assert mem_a is not None and mem_b is not None
-            # 跨 ns 链会把对侧 id 写进本侧文件 frontmatter，成为私有 id 的泄漏源；
-            # 且邻居召回本就同 ns 过滤，跨 ns 链对复利无贡献——创建侧直接禁止
-            if mem_a.ns != mem_b.ns:
-                raise ValueError(f"cannot link memories across namespaces: {mem_a.ns!r} vs {mem_b.ns!r}")
-            # D1 属主门禁：跨 ns 已在上面拒绝，此处两侧同 ns——私有 ns 的 link
-            # 写入 frontmatter 同属私有数据变更，仅属主可做（fail-closed，缺身份即拒）
-            self._check_ns_owner(mem_a.ns, agent, role="agent")
             if id_b not in mem_a.links:
                 mem_a.links.append(id_b)
             if id_a not in mem_b.links:

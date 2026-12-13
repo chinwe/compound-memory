@@ -88,6 +88,8 @@ def review_resolve(
     reader = store._resolve_identity(reader, "reader")
 
     def may_clear(row: dict[str, str]) -> bool:
+        # 显式保留为 storage.gate 的行级例外：--all 需要静默过滤不可见行，
+        # 显式 id 才原子拒绝，因此这里把 _check_ns_owner 的异常折成 bool 谓词。
         # 行级清行许可（D2）：_shared 恒可清；agent-* 行按属主可见性
         # （fail-closed，身份未知视为不可清）。属主判定单点在
         # _check_ns_owner，这里只包装成谓词供 ReviewQueue 逐行调用。

@@ -17,6 +17,7 @@ from .model import (
 from .review_queue import _parse_row
 from .scoring import is_expired
 from .storage import MemoryStore
+from .storage.gate import gate_ns
 
 _SNIPPET_LIMIT = 120
 
@@ -89,9 +90,7 @@ def build_report(
     if isinstance(top_n, bool) or top_n < 1:
         raise ValueError(f"top_n must be >= 1, got: {top_n!r}")
 
-    store._check_ns(ns)
-    resolved_reader = store._resolve_identity(reader, "reader")
-    store._check_ns_owner(ns, resolved_reader)
+    gate_ns(store, ns, reader)
 
     today = now if now is not None else store._clock()
     active_mems = _scan_ns(store, store.ns_root, ns)
