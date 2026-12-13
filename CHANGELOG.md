@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.16 - 2026-12-13
+
+- Consolidates storage entry gating and locked by-id record loading into `src/compound_memory/storage/gate.py` (`gate_ns`, `load_for_read`, `open_for_write`, `open_pair_for_write`) with narrow `ReadByIdDeps` and `LockedWriteDeps` protocols in `storage/_deps.py`, migrating all 16 call sites across storage, report, skill export, and extraction, unifying write-side private-namespace rejection in `storage/writing.py`, removing a duplicate `_save` in `lifecycle.revive`, and recording an addendum in `docs/adr/0003-storage-package-boundaries.md` (#142).
+- Adds `scan_distill` (`DistillScanDeps`, `DistillSignals`, `DistillScan`) in `src/compound_memory/storage/distill.py` so one `key_duplicate_population` scan yields both the distill report and structured signal groups (`merge_groups`, `key_groups`, `promotion_ids`, `possible_dup_edges`, `blocking_skill_keys`), routing `distill_plan`, `dream_proposals`, and `dream_apply` through the shared scan while deleting four report-dict reverse-parsing helpers and the redundant third population scan (#143).
+- Adds read-only deterministic session-start briefing module `src/compound_memory/brief.py` (`build_brief`, `render_markdown`) and CLI-only `brief` subcommand (`--ns`, `--reader`, `--project`, `--budget-chars`, `--max-per-section`, `--format json|markdown`, `--now`, `--out`) partitioning project-scoped retrievable memories into `guardrails`, `decisions_and_skills`, and `recent_context` with budget truncation and pending review counts. Keeps exactly 5 MCP tools (#144).
+- WorkBuddy/CodeBuddy and ZCode marketplace plugins bumped to 0.1.8 for compound-memory 0.5.16 alignment. Outside the PyPI sdist and wheel.
+- Claude Code marketplace plugin bumped to 0.1.9 so marketplace clients refresh against compound-memory 0.5.16. The bundled skill stays the thin wrapper, and deep rules stay at the canonical skill URL. Outside the PyPI sdist and wheel.
+
 ## 0.5.15 - 2026-12-13
 
 - Adds a built-in, zero-LLM deterministic bilingual retrieval benchmark (`docs/eval/benchmarks/retrieval-suite.yaml`, 42 sanitized memories and 28 queries across 6 categories), `scripts/eval_retrieval.py` (`--baseline`, `--sweep`, optional `--vector`), baseline snapshot (`docs/eval/results/retrieval-baseline.json`), and wires `eval_retrieval` into `scripts/verify.py` (#134).
