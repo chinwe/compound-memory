@@ -69,6 +69,79 @@ def check_content_size(content: str) -> None:
             "split it or store a short pointer instead of the full payload"
         )
 
+# High-confidence credential patterns checked before persistence.
+SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private-key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("openai-anthropic-key", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}")),
+    (
+        "github-token",
+        re.compile(r"(?<![A-Za-z0-9_])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}"),
+    ),
+    ("aws-access-key", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])")),
+    ("slack-token", re.compile(r"(?<![A-Za-z0-9_-])xox[baprs]-[A-Za-z0-9-]{16,}")),
+    ("google-api-key", re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])")),
+    (
+        "database-uri-credentials",
+        re.compile(
+            r"\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@]+:([^\s/@]{6,})@[^\s/]+"
+        ),
+    ),
+)
+
+_PLACEHOLDER_PASSWORDS: frozenset[str] = frozenset(
+    {
+        "pass",
+        "password",
+        "passwd",
+        "secret",
+        "changeme",
+        "change_me",
+        "example",
+        "placeholder",
+        "your_password",
+        "your-password",
+        "redacted",
+        "dummy",
+        "testpass",
+        "replace_me",
+    }
+)
+
+
+def _is_placeholder_password(password: str) -> bool:
+    lower = password.strip().lower()
+    if lower in _PLACEHOLDER_PASSWORDS:
+        return True
+    if ("<" in lower and ">" in lower) or ("${" in lower and "}" in lower):
+        return True
+    if "***" in lower or (lower.startswith("[") and lower.endswith("]")):
+        return True
+    if set(lower) <= {"*", "x"}:
+        return True
+    return lower.startswith(("your_", "your-", "example_", "example-"))
+
+
+def detect_secret_kind(content: str) -> str | None:
+    """Return the first matched secret category name, or None if clean."""
+    for kind, pattern in SECRET_RULES:
+        if kind == "database-uri-credentials":
+            for match in pattern.finditer(content):
+                if not _is_placeholder_password(match.group(1)):
+                    return kind
+        elif pattern.search(content):
+            return kind
+    return None
+
+
+def check_no_secrets(content: str) -> None:
+    """Reject content containing high-confidence credentials before persistence."""
+    kind = detect_secret_kind(content)
+    if kind is not None:
+        raise ValueError(
+            f"content rejected: potential secret detected ({kind}); "
+            "remove or redact credentials before writing to memory"
+        )
+
 
 def normalize_agent_id(raw: str | None) -> str | None:
     """环境变量里的进程身份：未设置、空串、纯空白都视为未注入。
