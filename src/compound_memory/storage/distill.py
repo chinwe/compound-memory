@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -123,11 +124,36 @@ class PopulationDeps(ScanDeps, Protocol):
     _clock: Callable[[], dt.date]
 
 
-def key_duplicate_population(store: PopulationDeps, ns: str) -> list[Memory]:
-    """与 key_duplicates 同一人口：该 ns 活动区，跳过 valid_until 已过与坏日期。
+class DistillScanDeps(IdentityGateDeps, PopulationDeps, Protocol):
+    """scan_distill 所需的窄面：只含身份门禁与人口扫描，不要求写动词。"""
 
-    归档区不在 ns_root 下，不算。ADR-0013 的活动 skill 去重复用这份人口，
-    不受 window_days / min_uses / min_confidence 限制。
+
+@dataclass(frozen=True)
+class DistillSignals:
+    """scan_distill 同步交出的结构化信号组，供 dream_apply 直接消费而无需反解析报告。"""
+
+    merge_groups: tuple[frozenset[str], ...]
+    key_groups: tuple[frozenset[str], ...]
+    promotion_ids: frozenset[str]
+    possible_dup_edges: dict[str, frozenset[str]]
+    blocking_skill_keys: frozenset[str]
+
+
+@dataclass(frozen=True)
+class DistillScan:
+    """单次蒸馏扫描的双产物：人读报告 dict 与结构化信号组。"""
+
+    report: dict[str, Any]
+    signals: DistillSignals
+
+
+def key_duplicate_population(store: PopulationDeps, ns: str) -> list[Memory]:
+    """蒸馏族人口单一真源：该 ns 活动区，跳过 valid_until 已过与坏日期。
+
+    归档区不在 ns_root 下，不算。distill_plan、dream_proposals 与 ADR-0013 的
+    活动 skill 去重都复用这份人口，不受 window_days / min_uses / min_confidence 限制。
+    坏 valid_until 策略（ADR-0013）：沿用 scoring.is_expired，无法解析的 valid_until
+    视作未过期留在人口，与 skill_export（ADR-0014 显式判 bad_date 跳过）刻意分界。
     """
     now = store._clock()
     population: list[Memory] = []
@@ -425,6 +451,136 @@ def _lesson_sections(mems: list[Memory]) -> tuple[list[dict[str, Any]], list[dic
     return salience, pairs
 
 
+def scan_distill(
+    store: DistillScanDeps,
+    window_days: int = 30,
+    min_uses: int = 1,
+    min_confidence: float = 0.5,
+    ns: str = "_shared",
+    reader: str | None = None,
+) -> DistillScan:
+    """单次扫描产出蒸馏报告与结构化信号组（distill_plan 与 dream_apply 共用）。"""
+    gate.gate_ns(store, ns, reader)
+    now = store._clock()
+    scanned = key_duplicate_population(store, ns)
+    cands: list[Memory] = []
+    for mem in scanned:
+        age = recency_age(mem, now)
+        if age is None or age > window_days:
+            continue
+        if mem.uses < min_uses or mem.confidence < min_confidence:
+            continue
+        cands.append(mem)
+    sims = dup_similarity_matrix([doc_text(m) for m in cands])
+    by_key: dict[tuple[str, str], list[int]] = {}
+    for i, mem in enumerate(cands):
+        if mem.key:
+            by_key.setdefault((mem.type, mem.key), []).append(i)
+    key_groups: dict[tuple[str, str], list[Memory]] = {}
+    for mem in scanned:
+        if mem.key:
+            key_groups.setdefault((mem.type, mem.key), []).append(mem)
+    key_duplicates: list[dict[str, Any]] = []
+    key_id_groups: list[frozenset[str]] = []
+    for (mtype, mkey), members in sorted(key_groups.items()):
+        if len(members) < 2:
+            continue
+        ordered = sorted(members, key=lambda m: (m.created, m.id))
+        source_ids = [m.id for m in ordered]
+        key_id_groups.append(frozenset(source_ids))
+        key_duplicates.append(
+            {
+                "type": mtype,
+                "key": mkey,
+                "suggested_action": "merge",
+                "source_ids": source_ids,
+                "members": [
+                    {
+                        "id": m.id,
+                        "created": m.created,
+                        "uses": m.uses,
+                        "confidence": m.confidence,
+                        "content": m.content,
+                    }
+                    for m in ordered
+                ],
+            }
+        )
+    candidates: list[dict[str, Any]] = []
+    promotion_ids: set[str] = set()
+    possible_dup_edges: dict[str, frozenset[str]] = {}
+    for i, mem in enumerate(cands):
+        merge_with = (
+            [cands[j].id for j in by_key[(mem.type, mem.key)] if j != i] if mem.key else []
+        )
+        possible_dup_of = [
+            cands[j].id for j in range(len(cands)) if j != i and sims[i][j] >= DISTILL_DUP_SIM_THRESHOLD
+        ]
+        is_promo = mem.type == "episode" and mem.uses >= PROMOTION_USES_THRESHOLD
+        if is_promo:
+            promotion_ids.add(mem.id)
+        if possible_dup_of:
+            possible_dup_edges[mem.id] = frozenset(possible_dup_of)
+        candidates.append(
+            {
+                "id": mem.id,
+                "type": mem.type,
+                "key": mem.key,
+                "uses": mem.uses,
+                "confidence": mem.confidence,
+                "created": mem.created,
+                "last_used": mem.last_used,
+                "content": mem.content,
+                "merge_with": merge_with,
+                "possible_dup_of": possible_dup_of,
+                "promotion_candidate": is_promo,
+            }
+        )
+    incoming: dict[str, bool] = {cand["id"]: False for cand in candidates}
+    for cand in candidates:
+        for other in cand["possible_dup_of"]:
+            if other in incoming:
+                incoming[other] = True
+    skill_keys = blocking_skill_keys(scanned)
+    for cand in candidates:
+        action = _candidate_suggested_action(
+            merge_with=cand["merge_with"],
+            promotion_candidate=cand["promotion_candidate"],
+            in_weak_dup=bool(cand["possible_dup_of"]) or incoming[cand["id"]],
+        )
+        # merge 优先已在 _candidate_suggested_action 里压过晋升。这里只改判
+        # 原本会是 promote 的行：同 key 活动 skill 已在，不再静默堆一条 skill 提议。
+        if action == "promote" and cand["key"] and cand["key"] in skill_keys:
+            action = "review"
+        cand["suggested_action"] = action
+        if action == "promote":
+            cand["target_type"] = TARGET_TYPE_SKILL
+    negative_salience, contradiction_pairs = _lesson_sections(scanned)
+    report: dict[str, Any] = {
+        "window_days": window_days,
+        "min_uses": min_uses,
+        "min_confidence": min_confidence,
+        "ns": ns,
+        "candidates": candidates,
+        "key_duplicates": key_duplicates,
+        "suggested_actions": _suggested_actions(candidates, key_duplicates),
+        "negative_salience": negative_salience,
+        "contradiction_pairs": contradiction_pairs,
+    }
+    signals = DistillSignals(
+        merge_groups=tuple(
+            frozenset(cands[idx].id for idx in idxs)
+            for idxs in by_key.values()
+            if len(idxs) >= 2
+        ),
+        key_groups=tuple(key_id_groups),
+        promotion_ids=frozenset(promotion_ids),
+        possible_dup_edges=possible_dup_edges,
+        blocking_skill_keys=frozenset(skill_keys),
+    )
+    return DistillScan(report=report, signals=signals)
+
+
 def distill_plan(
     store: DistillDeps,
     window_days: int = 30,
@@ -459,108 +615,14 @@ def distill_plan(
 
     reader：候选带正文返回，扫私有 ns 须属主（与 get/search 同规则）。
     """
-    reader = gate.gate_ns(store, ns, reader)
-    now = store._clock()
-    cands: list[Memory] = []
-    for mem, _path in store._scan_parsed(store.ns_root / ns):
-        if is_expired(mem, now):
-            continue  # 过期事实不该被蒸馏固化进新产物
-        age = recency_age(mem, now)
-        if age is None or age > window_days:
-            continue
-        if mem.uses < min_uses or mem.confidence < min_confidence:
-            continue
-        cands.append(mem)
-    sims = dup_similarity_matrix([doc_text(m) for m in cands])
-    by_key: dict[tuple[str, str], list[int]] = {}
-    for i, mem in enumerate(cands):
-        if mem.key:
-            by_key.setdefault((mem.type, mem.key), []).append(i)
-    # 同 key 多版本专项（2026-10-05 运维盲区）：清行未归档的废置旧版 uses=0，
-    # 会被主候选的 uses≥1 活性门滤出人审视野——专项段不受窗口/活性门限制，
-    # 只按「同 ns 同 type 同 key 组员 ≥2」圈出全组成员，判断段据此做归档取舍。
-    # 第二遍与 key_duplicates 同人口，教训段与 skill 去重复用这份扫描（不再单开第三遍）。
-    scanned = key_duplicate_population(store, ns)
-    key_groups: dict[tuple[str, str], list[Memory]] = {}
-    for mem in scanned:
-        if mem.key:
-            key_groups.setdefault((mem.type, mem.key), []).append(mem)
-    key_duplicates: list[dict[str, Any]] = []
-    for (mtype, mkey), members in sorted(key_groups.items()):
-        if len(members) < 2:
-            continue
-        ordered = sorted(members, key=lambda m: (m.created, m.id))
-        key_duplicates.append(
-            {
-                "type": mtype,
-                "key": mkey,
-                "suggested_action": "merge",
-                "source_ids": [m.id for m in ordered],
-                "members": [
-                    {
-                        "id": m.id,
-                        "created": m.created,
-                        "uses": m.uses,
-                        "confidence": m.confidence,
-                        "content": m.content,
-                    }
-                    for m in ordered
-                ],
-            }
-        )
-    candidates: list[dict[str, Any]] = []
-    for i, mem in enumerate(cands):
-        merge_with = (
-            [cands[j].id for j in by_key[(mem.type, mem.key)] if j != i] if mem.key else []
-        )
-        candidates.append(
-            {
-                "id": mem.id,
-                "type": mem.type,
-                "key": mem.key,
-                "uses": mem.uses,
-                "confidence": mem.confidence,
-                "created": mem.created,
-                "last_used": mem.last_used,
-                "content": mem.content,
-                "merge_with": merge_with,
-                "possible_dup_of": [
-                    cands[j].id for j in range(len(cands)) if j != i and sims[i][j] >= DISTILL_DUP_SIM_THRESHOLD
-                ],
-                "promotion_candidate": mem.type == "episode" and mem.uses >= PROMOTION_USES_THRESHOLD,
-            }
-        )
-    incoming: dict[str, bool] = {cand["id"]: False for cand in candidates}
-    for cand in candidates:
-        for other in cand["possible_dup_of"]:
-            if other in incoming:
-                incoming[other] = True
-    skill_keys = blocking_skill_keys(scanned)
-    for cand in candidates:
-        action = _candidate_suggested_action(
-            merge_with=cand["merge_with"],
-            promotion_candidate=cand["promotion_candidate"],
-            in_weak_dup=bool(cand["possible_dup_of"]) or incoming[cand["id"]],
-        )
-        # merge 优先已在 _candidate_suggested_action 里压过晋升。这里只改判
-        # 原本会是 promote 的行：同 key 活动 skill 已在，不再静默堆一条 skill 提议。
-        if action == "promote" and cand["key"] and cand["key"] in skill_keys:
-            action = "review"
-        cand["suggested_action"] = action
-        if action == "promote":
-            cand["target_type"] = TARGET_TYPE_SKILL
-    negative_salience, contradiction_pairs = _lesson_sections(scanned)
-    return {
-        "window_days": window_days,
-        "min_uses": min_uses,
-        "min_confidence": min_confidence,
-        "ns": ns,
-        "candidates": candidates,
-        "key_duplicates": key_duplicates,
-        "suggested_actions": _suggested_actions(candidates, key_duplicates),
-        "negative_salience": negative_salience,
-        "contradiction_pairs": contradiction_pairs,
-    }
+    return scan_distill(
+        store,
+        window_days=window_days,
+        min_uses=min_uses,
+        min_confidence=min_confidence,
+        ns=ns,
+        reader=reader,
+    ).report
 
 
 def distill_apply(

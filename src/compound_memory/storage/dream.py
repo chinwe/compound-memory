@@ -44,10 +44,10 @@ from ..model import (
     evidence_view,
 )
 from ..review_queue import ReviewQueue
-from ..scoring import is_expired, recency_age, tokenize
+from ..scoring import is_expired, tokenize
 from . import gate
 from ._deps import IdentityGateDeps, ScanDeps
-from .distill import blocking_skill_keys, key_duplicate_population
+from .distill import DistillSignals, key_duplicate_population, scan_distill
 from .lifecycle import is_decay_candidate
 from .validation import check_content_size, check_key
 
@@ -125,14 +125,6 @@ class DreamApplyDeps(IdentityGateDeps, ScanDeps, Protocol):
     _clock: Callable[[], dt.date]
 
     def stats(self) -> dict[str, Any]: ...
-    def distill_plan(
-        self,
-        window_days: int = 30,
-        min_uses: int = 1,
-        min_confidence: float = 0.5,
-        ns: str = "_shared",
-        reader: str | None = None,
-    ) -> dict[str, Any]: ...
     def distill_apply(
         self,
         content: str,
@@ -311,13 +303,10 @@ def dream_proposals(
     不吃 dream 的窗口与活性门。possible_dup_of 与 promotion 不进这份列表。
     私有 ns 须属主（列表带正文）。
     """
-    reader = gate.gate_ns(store, ns, reader)
+    gate.gate_ns(store, ns, reader)
     pending = store._review_queue.pending_contradictions()
-    now = store._clock()
     groups: dict[tuple[str, str], list[Memory]] = {}
-    for mem, _path in store._scan_parsed(store.ns_root / ns):
-        if is_expired(mem, now) or recency_age(mem, now) is None:
-            continue
+    for mem in key_duplicate_population(store, ns):
         if not mem.key or mem.id in pending:
             continue
         groups.setdefault((mem.type, mem.key), []).append(mem)
@@ -391,49 +380,24 @@ def _normalize_actions(actions: Any) -> list[dict[str, Any]]:
     return normalized
 
 
-def _merge_id_groups(plan: dict[str, Any]) -> list[set[str]]:
-    """主候选里同 type 同 key 且带 merge_with 的 id 组（活性门内的强信号）。"""
-    buckets: dict[tuple[str, str], set[str]] = {}
-    for cand in plan["candidates"]:
-        key = cand["key"]
-        others = cand["merge_with"]
-        if not key or not others:
-            continue
-        bucket = buckets.setdefault((cand["type"], key), set())
-        bucket.add(cand["id"])
-        bucket.update(others)
-    return [ids for ids in buckets.values() if len(ids) >= 2]
-
-
-def _key_id_groups(plan: dict[str, Any]) -> list[set[str]]:
-    """key_duplicates 专项段的成员 id 组（不受活性门限制的同 key 强信号）。"""
-    return [
-        {member["id"] for member in group["members"]}
-        for group in plan["key_duplicates"]
-        if len(group["members"]) >= 2
-    ]
-
-
-def _promotion_ids(plan: dict[str, Any]) -> set[str]:
-    return {cand["id"] for cand in plan["candidates"] if cand["promotion_candidate"]}
-
-
-def _possible_dup_component(plan: dict[str, Any], ids: set[str]) -> bool:
+def _is_possible_dup_only(edges: dict[str, frozenset[str]], ids: set[str]) -> bool:
     """source_ids 恰好被 possible_dup_of 边盖住（纯弱信号，没有外人）。"""
     if len(ids) < 2:
         return False
     linked: set[str] = set()
-    for cand in plan["candidates"]:
-        if cand["id"] not in ids:
-            continue
-        partners = ids.intersection(cand["possible_dup_of"])
+    for cid in ids:
+        partners = ids.intersection(edges.get(cid, ()))
         if partners:
-            linked.add(cand["id"])
+            linked.add(cid)
             linked.update(partners)
     return linked == ids
 
 
-def _strong_key_signal(ids: set[str], merge_groups: list[set[str]], key_groups: list[set[str]]) -> str | None:
+def _strong_key_signal(
+    ids: set[str],
+    merge_groups: tuple[frozenset[str], ...],
+    key_groups: tuple[frozenset[str], ...],
+) -> str | None:
     """一组 source_ids 落在同一个强信号组里才入选。单条不是合并。"""
     if len(ids) < 2:
         return None
@@ -460,34 +424,31 @@ def _record(action: dict[str, Any], *, signal: str | None = None, reason: str | 
 
 
 def _classify(
-    plan: dict[str, Any], actions: list[dict[str, Any]]
+    signals: DistillSignals, actions: list[dict[str, Any]]
 ) -> tuple[list[tuple[dict[str, Any], str]], list[dict[str, Any]]]:
-    """报告 → 可执行动作。未入选的项带原因留下，不写盘。
+    """结构化信号 → 可执行动作。未入选的项带原因留下，不写盘。
 
     只看 APPLY_SIGNALS。negative_salience 与 contradiction_pairs 不在此列：
     负向或矛盾本身不放宽入选（#78）。同 key 强信号仍按 #72/#75 的旧门槛走。
     """
-    merge_groups = _merge_id_groups(plan)
-    key_groups = _key_id_groups(plan)
-    promo = _promotion_ids(plan)
     admitted: list[tuple[dict[str, Any], str]] = []
     skipped: list[dict[str, Any]] = []
     for action in actions:
         ids = set(action["source_ids"])
-        signal = _strong_key_signal(ids, merge_groups, key_groups)
+        signal = _strong_key_signal(ids, signals.merge_groups, signals.key_groups)
         if signal is not None:
             admitted.append((action, signal))
             continue
         if action["promote"]:
-            if ids <= promo:
+            if ids <= signals.promotion_ids:
                 admitted.append((action, "promotion_candidate"))
             else:
                 skipped.append(_record(action, reason=REASON_BELOW_PROMOTION))
             continue
-        if ids <= promo:
+        if ids <= signals.promotion_ids:
             skipped.append(_record(action, reason=REASON_PROMOTION_OPT_IN))
             continue
-        if _possible_dup_component(plan, ids):
+        if _is_possible_dup_only(signals.possible_dup_edges, ids):
             skipped.append(_record(action, reason=REASON_POSSIBLE_DUP))
             continue
         skipped.append(_record(action, reason=REASON_NO_STRONG_SIGNAL))
@@ -576,16 +537,17 @@ def dream_apply(
     reader = gate.gate_ns(store, ns, reader)
     prepared = _normalize_actions(actions)
     stats_before = store.stats()
-    plan = store.distill_plan(
+    scan = scan_distill(
+        store,
         window_days=window_days,
         min_uses=min_uses,
         min_confidence=min_confidence,
         ns=ns,
         reader=reader,
     )
-    admitted, skipped = _classify(plan, prepared)
+    admitted, skipped = _classify(scan.signals, prepared)
     _reject_overlapping(admitted)
-    skill_keys = blocking_skill_keys(key_duplicate_population(store, ns))
+    skill_keys = set(scan.signals.blocking_skill_keys)
     planned: list[dict[str, Any]] = []
     applied: list[dict[str, Any]] = []
     for action, signal in admitted:
@@ -610,7 +572,7 @@ def dream_apply(
         applied.append(row)
         if result.get("found"):
             _note_planned_skill(action, signal, skill_keys)
-    stats_after = store.stats()
+    stats_after = dict(stats_before) if dry_run else store.stats()
     return {
         "ns": ns,
         "dry_run": dry_run,
