@@ -29,12 +29,13 @@ from compound_memory.cli import build_parser
 # 不加入 git-revert / dream --apply / dream --auto。
 # 契约变更：24→26 加 skill-export / skill-export-apply（ADR-0014）。
 # 契约变更：26→27 加 skill-export-status（ADR-0014 phase 2.5，只读宿主漂移巡检）。
+# 契约变更：28->29 加 report（只读跨宿主贡献与知识体检报告，CLI-only，不新增 MCP tool）。
 # CLI-only，不进 maintain / dream / 定时脚本，不新增 MCP tool。
 EXPECTED_COMMANDS = {
     "init", "write", "search", "get", "explain", "link", "feedback", "decay", "revive", "forget",
     "distill-plan", "distill-apply", "dream", "dream-apply", "stats", "doctor", "rebuild-index",
     "review-queue", "review-resolve", "git-log", "extract", "extract-apply", "health-snapshot", "health-trend",
-    "maintain", "skill-export", "skill-export-apply", "skill-export-status",
+    "maintain", "skill-export", "skill-export-apply", "skill-export-status", "report",
 }
 
 
@@ -50,7 +51,7 @@ def _flag_consumed(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
 
 
 class TestCommandSurface:
-    def test_exactly_twenty_eight_subcommands(self):
+    def test_exactly_twenty_nine_subcommands(self):
         assert set(_subcommands(build_parser())) == EXPECTED_COMMANDS
 
 
@@ -160,6 +161,13 @@ class TestKeyFlags:
                 [
                     "extract-apply", "--candidates", "c.json", "--source", "agent-a",
                     "--ns", "_shared", "--project", "demo", "--dry-run", "--include-dups",
+                ],
+            ),
+            (
+                "report-flags",
+                [
+                    "report", "--ns", "agent-zcode", "--reader", "zcode",
+                    "--format", "html", "--top", "5", "--out", "/tmp/report.html",
                 ],
             ),
         ],

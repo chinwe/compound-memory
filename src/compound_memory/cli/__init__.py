@@ -38,6 +38,7 @@ from .handlers_ops import (
     cmd_health_trend as cmd_health_trend,
     cmd_maintain as cmd_maintain,
     cmd_rebuild_index as cmd_rebuild_index,
+    cmd_report as cmd_report,
     cmd_review_queue as cmd_review_queue,
     cmd_review_resolve as cmd_review_resolve,
     cmd_skill_export as cmd_skill_export,
