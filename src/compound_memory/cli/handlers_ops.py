@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+from ..brief import build_brief, render_markdown as render_brief_markdown
 from ..extraction import extract, extract_apply, load_extract_candidates
 from ..health import trend
 from ..index import atomic_write_text
@@ -309,5 +310,37 @@ def cmd_report(args: argparse.Namespace) -> None:
         return
     if fmt == "json":
         _emit(report)
+    else:
+        sys.stdout.write(rendered)
+def cmd_brief(args: argparse.Namespace) -> None:
+    now: dt.date | None = None
+    if args.now is not None:
+        try:
+            now = dt.date.fromisoformat(args.now)
+        except ValueError as exc:
+            raise ValueError(f"--now must be an ISO date (YYYY-MM-DD), got: {args.now!r}") from exc
+    brief = build_brief(
+        open_store(args),
+        ns=args.ns,
+        reader=args.reader,
+        project=_caller_project(args),
+        budget_chars=args.budget_chars,
+        max_per_section=args.max_per_section,
+        now=now,
+    )
+    fmt: str = args.format
+    if fmt == "json":
+        rendered = json.dumps(brief, ensure_ascii=False, indent=2, default=str) + "\n"
+    elif fmt == "markdown":
+        rendered = render_brief_markdown(brief)
+    else:
+        raise ValueError(f"unsupported brief format: {fmt!r}")
+    if args.out is not None:
+        out_path = Path(args.out)
+        atomic_write_text(out_path, rendered)
+        _emit({"written": str(out_path), "format": fmt, "ns": args.ns, "project": brief["project"]})
+        return
+    if fmt == "json":
+        _emit(brief)
     else:
         sys.stdout.write(rendered)

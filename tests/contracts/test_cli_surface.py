@@ -30,12 +30,13 @@ from compound_memory.cli import build_parser
 # 契约变更：24→26 加 skill-export / skill-export-apply（ADR-0014）。
 # 契约变更：26→27 加 skill-export-status（ADR-0014 phase 2.5，只读宿主漂移巡检）。
 # 契约变更：28->29 加 report（只读跨宿主贡献与知识体检报告，CLI-only，不新增 MCP tool）。
+# 契约变更：29->30 加 brief（只读确定性会话启动简报，CLI-only，不新增 MCP tool）。
 # CLI-only，不进 maintain / dream / 定时脚本，不新增 MCP tool。
 EXPECTED_COMMANDS = {
     "init", "write", "search", "get", "explain", "link", "feedback", "decay", "revive", "forget",
     "distill-plan", "distill-apply", "dream", "dream-apply", "stats", "doctor", "rebuild-index",
     "review-queue", "review-resolve", "git-log", "extract", "extract-apply", "health-snapshot", "health-trend",
-    "maintain", "skill-export", "skill-export-apply", "skill-export-status", "report",
+    "maintain", "skill-export", "skill-export-apply", "skill-export-status", "report", "brief",
 }
 
 
@@ -51,7 +52,7 @@ def _flag_consumed(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
 
 
 class TestCommandSurface:
-    def test_exactly_twenty_nine_subcommands(self):
+    def test_exactly_thirty_subcommands(self):
         assert set(_subcommands(build_parser())) == EXPECTED_COMMANDS
 
 
