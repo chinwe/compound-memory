@@ -270,6 +270,7 @@ def _first_skip_reason(
     """第一遍谓词。返回 None 表示通过，进入 key 唯一性那一遍。"""
     if mem.archived:
         return "archived"
+    # ADR-0014：导出侧显式把坏 valid_until 判 bad_date 跳过，与蒸馏人口（ADR-0013 宽容保留）分界。
     if recency_age(mem, today) is None or _valid_until_unparseable(mem.valid_until):
         return "bad_date"
     if is_expired(mem, today):
