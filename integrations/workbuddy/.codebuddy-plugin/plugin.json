@@ -1,6 +1,6 @@
 {
   "name": "compound-memory",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Shared local memory for WorkBuddy and CodeBuddy: search, write, get, link, feedback over MCP stdio.",
   "author": {
     "name": "chinwe",
