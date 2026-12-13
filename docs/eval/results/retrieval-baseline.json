@@ -13,8 +13,8 @@
     "recall@3": 0.9565,
     "recall@5": 0.9565,
     "mrr@5": 0.9565,
-    "negative_pass_rate": 0.6,
-    "negative_fp_rate": 0.4,
+    "negative_pass_rate": 1.0,
+    "negative_fp_rate": 0.0,
     "forbidden_violations": 0
   },
   "by_category": {
@@ -62,8 +62,8 @@
       "recall@3": 0.0,
       "recall@5": 0.0,
       "mrr@5": 0.0,
-      "negative_pass_rate": 0.75,
-      "negative_fp_rate": 0.25,
+      "negative_pass_rate": 1.0,
+      "negative_fp_rate": 0.0,
       "forbidden_violations": 0
     },
     "project-scope": {
@@ -74,8 +74,8 @@
       "recall@3": 1.0,
       "recall@5": 1.0,
       "mrr@5": 1.0,
-      "negative_pass_rate": 0.0,
-      "negative_fp_rate": 1.0,
+      "negative_pass_rate": 1.0,
+      "negative_fp_rate": 0.0,
       "forbidden_violations": 0
     },
     "type-and-lesson-filter": {
@@ -118,9 +118,7 @@
       "forbidden_keys": [],
       "returned_keys": [
         "use-ulid-for-event-ids",
-        "use-idempotency-key-header",
-        "use-structured-json-logs",
-        "episode-dns-cache-stale"
+        "use-idempotency-key-header"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -135,10 +133,7 @@
       ],
       "forbidden_keys": [],
       "returned_keys": [
-        "skill-zero-downtime-migration",
-        "skill-flamegraph-cpu-triage",
-        "skill-tls-cert-rotation",
-        "skill-incident-postmortem-format"
+        "skill-zero-downtime-migration"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -156,8 +151,7 @@
         "use-idempotency-key-header",
         "use-ulid-for-event-ids",
         "rate-limit-header-format",
-        "episode-redis-pool-exhausted",
-        "use-structured-json-logs"
+        "episode-redis-pool-exhausted"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -172,9 +166,7 @@
       ],
       "forbidden_keys": [],
       "returned_keys": [
-        "episode-kafka-rebalance-storm",
-        "episode-redis-pool-exhausted",
-        "episode-dns-cache-stale"
+        "episode-kafka-rebalance-storm"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -219,9 +211,7 @@
       ],
       "forbidden_keys": [],
       "returned_keys": [
-        "insight-cache-stampede-singleflight",
-        "avoid-global-mutable-cache",
-        "episode-dns-cache-stale"
+        "insight-cache-stampede-singleflight"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -251,10 +241,7 @@
       ],
       "forbidden_keys": [],
       "returned_keys": [
-        "postgres-connection-cap",
-        "distractor-highconf-pool-note",
-        "episode-redis-pool-exhausted",
-        "target-old-hikari-leak-threshold"
+        "postgres-connection-cap"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -268,10 +255,7 @@
         "avoid-global-mutable-cache"
       ],
       "forbidden_keys": [],
-      "returned_keys": [
-        "insight-cache-stampede-singleflight",
-        "target-lowconf-grpc-deadline"
-      ],
+      "returned_keys": [],
       "first_hit_rank": null,
       "passed": false
     },
@@ -365,8 +349,7 @@
       ],
       "returned_keys": [
         "gateway-mtls-client-header",
-        "skill-tls-cert-rotation",
-        "rate-limit-header-format"
+        "skill-tls-cert-rotation"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -397,12 +380,9 @@
       "forbidden_keys": [
         "gateway-mtls-client-header"
       ],
-      "returned_keys": [
-        "skill-tls-cert-rotation",
-        "rate-limit-header-format"
-      ],
+      "returned_keys": [],
       "first_hit_rank": null,
-      "passed": false
+      "passed": true
     },
     {
       "id": "q-proj-indexer-merge",
@@ -429,9 +409,7 @@
       ],
       "forbidden_keys": [],
       "returned_keys": [
-        "target-lowconf-grpc-deadline",
-        "distractor-highconf-config-audit",
-        "grpc-max-message-size"
+        "target-lowconf-grpc-deadline"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -465,8 +443,7 @@
       "forbidden_keys": [],
       "returned_keys": [
         "recency-fresh-deploy-freeze",
-        "recency-old-deploy-freeze",
-        "distractor-highconf-config-audit"
+        "recency-old-deploy-freeze"
       ],
       "first_hit_rank": 1,
       "passed": true
@@ -483,7 +460,6 @@
       "returned_keys": [
         "episode-redis-pool-exhausted",
         "target-old-hikari-leak-threshold",
-        "use-idempotency-key-header",
         "distractor-highconf-pool-note",
         "postgres-connection-cap"
       ],
@@ -499,11 +475,9 @@
       "forbidden_keys": [
         "expired-promo-rate-override"
       ],
-      "returned_keys": [
-        "rate-limit-header-format"
-      ],
+      "returned_keys": [],
       "first_hit_rank": null,
-      "passed": false
+      "passed": true
     },
     {
       "id": "q-neg-expired-beta-flag",

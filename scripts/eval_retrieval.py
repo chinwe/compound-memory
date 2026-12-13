@@ -81,6 +81,16 @@ SWEEP_PROFILES: tuple[dict[str, Any], ...] = (
         "k1": 1.5,
         "b": 0.75,
     },
+    {
+        "name": "no_noise_floor",
+        "w_sim": 0.70,
+        "w_conf": 0.15,
+        "w_recency": 0.10,
+        "w_type": 0.05,
+        "k1": 1.5,
+        "b": 0.75,
+        "lexical_noise_min_sim": 0.0,
+    },
 )
 
 
@@ -305,6 +315,7 @@ def override_scoring(
     w_type: float | None = None,
     k1: float | None = None,
     b: float | None = None,
+    lexical_noise_min_sim: float | None = None,
 ) -> Iterator[None]:
     """Temporarily override scoring module constants and BM25 defaults without side effects."""
     orig_w_sim = scoring.W_SIM
@@ -312,6 +323,7 @@ def override_scoring(
     orig_w_recency = scoring.W_RECENCY
     orig_w_type = scoring.W_TYPE
     orig_bm25 = scoring.bm25_scores_from_stats
+    orig_noise_min_sim = scoring.LEXICAL_NOISE_MIN_SIM
 
     try:
         if w_sim is not None:
@@ -322,6 +334,8 @@ def override_scoring(
             scoring.W_RECENCY = w_recency
         if w_type is not None:
             scoring.W_TYPE = w_type
+        if lexical_noise_min_sim is not None:
+            scoring.LEXICAL_NOISE_MIN_SIM = lexical_noise_min_sim
         if k1 is not None or b is not None:
             # scoring.rank calls bm25_scores_from_stats without k1/b, so bind overrides here.
             eff_k1 = 1.5 if k1 is None else k1
@@ -343,6 +357,7 @@ def override_scoring(
         scoring.W_RECENCY = orig_w_recency
         scoring.W_TYPE = orig_w_type
         scoring.bm25_scores_from_stats = orig_bm25
+        scoring.LEXICAL_NOISE_MIN_SIM = orig_noise_min_sim
 
 
 def _seed_store(store: MemoryStore, memories: list[dict[str, Any]]) -> dict[str, str]:
@@ -487,6 +502,7 @@ def run_sweep(
             w_type=prof["w_type"],
             k1=prof["k1"],
             b=prof["b"],
+            lexical_noise_min_sim=prof.get("lexical_noise_min_sim"),
         ):
             report = evaluate_suite(suite, use_vector=use_vector, suite_label=suite_label)
         rows.append(

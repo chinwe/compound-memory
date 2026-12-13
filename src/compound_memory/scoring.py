@@ -47,6 +47,10 @@ PRIOR_EPSILON = 0.04
 PRIOR_MIX_CONF = 0.5
 PRIOR_MIX_RECENCY = 0.3
 PRIOR_MIX_TYPE = 0.2
+# Single-channel lexical noise floor: filter weak single-token hits on long queries.
+LEXICAL_NOISE_MIN_QUERY_TOKENS = 4
+LEXICAL_NOISE_MAX_MATCHED_TOKENS = 1
+LEXICAL_NOISE_MIN_SIM = 0.20
 
 
 def _cjk_bigrams(run: list[str]) -> list[str]:
@@ -216,6 +220,13 @@ def final_score(sim: float, confidence: float, recency: float, mtype: str) -> fl
     return W_SIM * sim + W_CONF * confidence + W_RECENCY * recency + W_TYPE * TYPE_WEIGHT.get(mtype, 0.5)
 
 
+def _is_lexical_noise(q_tokens: Sequence[str], doc_stat: DocStats, sim: float) -> bool:
+    if len(q_tokens) < LEXICAL_NOISE_MIN_QUERY_TOKENS or sim >= LEXICAL_NOISE_MIN_SIM:
+        return False
+    matched = sum(1 for tok in set(q_tokens) if doc_stat.tf.get(tok, 0) > 0)
+    return matched <= LEXICAL_NOISE_MAX_MATCHED_TOKENS
+
+
 def _ranks_by_rel(candidates: list[Memory], rels: list[float]) -> dict[str, int]:
     """rel 降序的 1-based rank 表：RRF 词面路与 explain 分量共用同一构造（单一拷贝）。"""
     ordered = sorted(((m.id, rel) for m, rel in zip(candidates, rels) if rel > 0), key=lambda t: -t[1])
@@ -288,11 +299,16 @@ def rank(
         hits.append(hit)
 
     if vec_sims is None:
-        lex_ranks = _ranks_by_rel(candidates, rels) if explain else None
-        for mem, rel in zip(candidates, rels):
+        kept: list[tuple[Memory, float, float]] = []
+        for mem, stat, rel in zip(candidates, stats, rels):
             if rel <= 0:
                 continue
             sim = normalized_similarity(rel, len(q_tokens))
+            if _is_lexical_noise(q_tokens, stat, sim):
+                continue
+            kept.append((mem, rel, sim))
+        lex_ranks = _ranks_by_rel([m for m, _, _ in kept], [r for _, r, _ in kept]) if explain else None
+        for mem, _, sim in kept:
             rec = recency_score(mem, now)
             tw = TYPE_WEIGHT.get(mem.type, 0.5)
             score = final_score(sim, mem.confidence, rec, mem.type)
