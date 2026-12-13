@@ -26,6 +26,7 @@ from .handlers_core import (
     cmd_write as cmd_write,
 )
 from .handlers_ops import (
+    cmd_brief as cmd_brief,
     cmd_distill_apply as cmd_distill_apply,
     cmd_distill_plan as cmd_distill_plan,
     cmd_doctor as cmd_doctor,

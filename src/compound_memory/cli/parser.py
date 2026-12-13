@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 from .. import __version__
+from ..brief import DEFAULT_BUDGET_CHARS, DEFAULT_MAX_PER_SECTION
 from ..extraction import supported_hosts_summary_en
 from ..model import LESSON_ROLES
 from ..skill_export import (
@@ -28,6 +29,7 @@ from .handlers_core import (
     cmd_write,
 )
 from .handlers_ops import (
+    cmd_brief,
     cmd_distill_apply,
     cmd_distill_plan,
     cmd_doctor,
@@ -627,4 +629,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int, default=10, help="max entries per top or hotspot list (default 10)")
     p.add_argument("--out", default=None, help="optional output file path (UTF-8)")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser(
+        "brief",
+        help="read-only deterministic session-start memory brief",
+        description="Assemble a compact, character-budgeted startup brief for one namespace and optional project "
+        "in json or markdown format. Private agent-* namespaces require --reader. Not an MCP tool.",
+    )
+    p.add_argument("--ns", default="_shared")
+    p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
+    p.add_argument(
+        "--project",
+        default=None,
+        help="project slug scope (falls back to COMPOUND_MEMORY_PROJECT; omitted = global only)",
+    )
+    p.add_argument(
+        "--budget-chars",
+        type=int,
+        default=DEFAULT_BUDGET_CHARS,
+        help=f"maximum rendered item character budget (default {DEFAULT_BUDGET_CHARS})",
+    )
+    p.add_argument(
+        "--max-per-section",
+        type=int,
+        default=DEFAULT_MAX_PER_SECTION,
+        help=f"maximum items per section (default {DEFAULT_MAX_PER_SECTION})",
+    )
+    p.add_argument("--format", choices=["json", "markdown"], default="json")
+    p.add_argument("--now", default=None, help="override current date (YYYY-MM-DD)")
+    p.add_argument("--out", default=None, help="optional output file path (UTF-8)")
+    p.set_defaults(func=cmd_brief)
     return parser
