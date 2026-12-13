@@ -24,6 +24,7 @@ from .validation import (
     check_content_size,
     check_key,
     check_lesson_role,
+    check_no_secrets,
     check_project,
     check_validity,
 )
@@ -131,6 +132,7 @@ def write_new(
     外部 ns fixture（显式字段落库的测试种子）。evidence 仅蒸馏产物传显式零块
     （ADR-0008）；普通写保持 None——无块记忆靠惰性迁移语义（ADR-0007）。"""
     check_content_size(content)  # 超限在落盘前拒绝（#60），write/batch/distill 共用这一处
+    check_no_secrets(content)
     if type not in MEMORY_TYPES:
         raise ValueError(f"type must be one of {MEMORY_TYPES}, got: {type!r}")
     check_key(key)
