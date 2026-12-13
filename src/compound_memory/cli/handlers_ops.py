@@ -13,6 +13,7 @@ from ..extraction import extract, extract_apply, load_extract_candidates
 from ..health import trend
 from ..index import atomic_write_text
 from ..ops import run_doctor, run_maintain
+from ..report import build_report, render_html, render_markdown
 from ..skill_export import apply_export, inspect_export_drift, list_candidates
 from ..storage import MemoryStore
 from ..storage.dream import dream_proposals_path
@@ -285,3 +286,28 @@ def cmd_health_trend(args: argparse.Namespace) -> int:
         print(f"health-trend: empty ({report['reason']})", file=sys.stderr)
     _emit(report)
     return 0
+def cmd_report(args: argparse.Namespace) -> None:
+    report = build_report(
+        open_store(args),
+        ns=args.ns,
+        reader=args.reader,
+        top_n=args.top,
+    )
+    fmt: str = args.format
+    if fmt == "json":
+        rendered = json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n"
+    elif fmt == "markdown":
+        rendered = render_markdown(report)
+    elif fmt == "html":
+        rendered = render_html(report)
+    else:
+        raise ValueError(f"unsupported report format: {fmt!r}")
+    if args.out is not None:
+        out_path = Path(args.out)
+        atomic_write_text(out_path, rendered)
+        _emit({"written": str(out_path), "format": fmt, "ns": args.ns})
+        return
+    if fmt == "json":
+        _emit(report)
+    else:
+        sys.stdout.write(rendered)

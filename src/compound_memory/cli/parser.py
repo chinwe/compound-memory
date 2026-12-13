@@ -40,6 +40,7 @@ from .handlers_ops import (
     cmd_health_trend,
     cmd_maintain,
     cmd_rebuild_index,
+    cmd_report,
     cmd_review_queue,
     cmd_review_resolve,
     cmd_skill_export,
@@ -612,4 +613,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="export gate passed through",
     )
     p.set_defaults(func=cmd_skill_export_status)
+
+    p = sub.add_parser(
+        "report",
+        help="read-only cross-host contribution and knowledge health report",
+        description="Generate a read-only cross-host contribution and knowledge health report "
+        "for one namespace in json, markdown, or static html format. "
+        "Private agent-* namespaces require --reader. Not an MCP tool.",
+    )
+    p.add_argument("--ns", default="_shared")
+    p.add_argument("--reader", default=None, help="caller identity, required for private agent-* namespaces")
+    p.add_argument("--format", choices=["json", "markdown", "html"], default="json")
+    p.add_argument("--top", type=int, default=10, help="max entries per top or hotspot list (default 10)")
+    p.add_argument("--out", default=None, help="optional output file path (UTF-8)")
+    p.set_defaults(func=cmd_report)
     return parser
