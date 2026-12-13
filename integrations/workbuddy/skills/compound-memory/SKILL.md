@@ -9,7 +9,7 @@ Thin WorkBuddy / CodeBuddy wrapper around the published PyPI server (`uvx --from
 
 | Tool | When |
 |---|---|
-| `memory_search` | Before non-trivial work. Returns `{"hits", "count", "retrieval"}`. Default `top_k` is 5. |
+| `memory_search` | Before non-trivial work. Returns `{"hits", "count", "retrieval"}`. Default `top_k` is 5. Supports `project`, `types`, and `lesson_role` filters. |
 | `memory_get` | Fetch one memory by id. The result always has `found`. |
 | `memory_write` | Store a stable fact, convention, or pitfall. `source` is this host's agent id. `fact` / `insight` / `decision` need a stable `key`. |
 | `memory_link` | Bidirectional link. Both memories must share a namespace. |
@@ -17,7 +17,7 @@ Thin WorkBuddy / CodeBuddy wrapper around the published PyPI server (`uvx --from
 
 `COMPOUND_MEMORY_AGENT_ID` defaults to `agent-workbuddy` (this plugin's `.mcp.json`). The host may override it. Pass that same id as `source` / `agent`.
 
-A SessionStart hook may inject a few hard rules on a new session. This skill is the on-demand source for when and how.
+A SessionStart hook may inject a few hard rules and the workspace `project` slug on startup, resume, or compact. This skill is the on-demand source for when and how.
 
 `uv` and `uvx` must be on `PATH`.
 
