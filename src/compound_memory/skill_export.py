@@ -21,7 +21,7 @@ import datetime as dt
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -32,7 +32,9 @@ from .index import atomic_write_text
 from .model import Memory
 from .review_queue import ReviewQueue
 from .scoring import is_expired, recency_age
-from .storage.validation import _KEY_RE, check_ns, check_ns_owner, check_project, resolve_identity
+from .storage._deps import IdentityGateDeps, ScanDeps
+from .storage.gate import gate_ns
+from .storage.validation import _KEY_RE, check_project
 
 # 导出命令自己的缺省。与 distill-plan 的 min_uses=1 无关：新写入的 skill
 # 起点就是 uses=0，缺省 1 会把刚落库、还没有 feedback 的 skill 挡在外面。
@@ -78,7 +80,7 @@ def _represent_quoted(dumper: yaml.SafeDumper, data: _Quoted) -> yaml.Node:
 _SkillDumper.add_representer(_Quoted, _represent_quoted)
 
 
-class _ExportStore(Protocol):
+class _ExportStore(IdentityGateDeps, ScanDeps, Protocol):
     """skill-export 读库用到的 store 面。不新增 MemoryStore 方法。"""
 
     root: Path
@@ -88,8 +90,6 @@ class _ExportStore(Protocol):
     _review_queue: ReviewQueue
 
     def today(self) -> str: ...
-
-    def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]: ...
 
 
 TargetScope = Literal["project", "user", "explicit"]
@@ -234,9 +234,7 @@ def _today(store: _ExportStore) -> dt.date:
 
 def _gate(store: _ExportStore, ns: str, reader: str | None, project: str | None) -> None:
     """身份门在扫描之前。私有 ns 缺 reader 或不是属主就拒绝；_shared 不要求 reader。"""
-    check_ns(ns)
-    identity = resolve_identity(reader, "reader", store.agent_id)
-    check_ns_owner(ns, identity)
+    gate_ns(store, ns, reader)
     if project is not None:
         check_project(project)
 

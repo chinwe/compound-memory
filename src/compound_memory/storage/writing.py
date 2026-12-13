@@ -18,7 +18,7 @@ from typing import Any, Protocol
 
 from ..model import MEMORY_TYPES, TTL_DAYS, TYPE_SPEC, Memory
 from ..review_queue import ReviewQueue
-from ._deps import IdentityResolveDeps
+from ._deps import IdentityGateDeps
 from .validation import (
     check_confidence,
     check_content_size,
@@ -30,7 +30,7 @@ from .validation import (
 )
 
 
-class WritingDeps(IdentityResolveDeps, Protocol):
+class WritingDeps(IdentityGateDeps, Protocol):
     """write 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
     _write_new/_write_result 镜像 facade 薄委托签名——write 经 store 属性查找回跳，
@@ -42,7 +42,6 @@ class WritingDeps(IdentityResolveDeps, Protocol):
 
     def today(self) -> str: ...
     def _new_id(self) -> str: ...
-    def _check_ns(self, ns: str) -> None: ...
     def _find_by_key(self, ns: str, mtype: str, key: str, exclude_content: str) -> Memory | None: ...
     def _save(self, mem: Memory) -> None: ...
     def _sync_indexes(self, mem: Memory, rel_path: str) -> None: ...
@@ -140,8 +139,7 @@ def write_new(
     check_lesson_role(lesson_role)  # #78：lesson / avoid，或缺省；write/batch/tests 共用
     check_confidence(confidence)  # #110：bool / 非有限 / 越界在落盘前拒绝；None 仍缺省 0.5
     store._check_ns(ns)
-    if ns.startswith("agent-") and source not in (ns, ns[len("agent-"):]):
-        raise PermissionError(f"namespace {ns!r} is private to its owner; writer is {source!r}")
+    store._check_ns_owner(ns, source, role="source")
     conflict_with: Memory | None = None
     # P3 冲突判定类型维：TYPE_SPEC.key_conflicts 表驱动（#46），单点在 model
     if key and TYPE_SPEC[type].key_conflicts:

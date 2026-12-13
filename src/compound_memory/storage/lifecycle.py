@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from contextlib import AbstractContextManager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -36,7 +35,8 @@ from ..model import (
 )
 from ..review_queue import ReviewQueue
 from ..scoring import recency_age
-from ._deps import IdentityResolveDeps, ScanDeps
+from . import gate
+from ._deps import LockedWriteDeps, ScanDeps
 
 # 归档/置信度阈值（lifecycle 单一定义点，storage.lifecycle 是唯一导入路径）：
 # ARCHIVE_USES_THRESHOLD 是衰减扫描的归档存活线（uses 达线免归档）；
@@ -79,7 +79,7 @@ def _clean_reason(reason: str | None) -> str | None:
     return text[:FORGET_REASON_MAX_CHARS] or None
 
 
-class LifecycleDeps(IdentityResolveDeps, ScanDeps, Protocol):
+class LifecycleDeps(LockedWriteDeps, ScanDeps, Protocol):
     """lifecycle 动词实际触碰的 store 面（窄 Deps，ADR 0003 裁决 4 / #28 R1）。
 
     _archive/_move_to_active 镜像 facade 薄委托签名——feedback/revive/
@@ -95,9 +95,6 @@ class LifecycleDeps(IdentityResolveDeps, ScanDeps, Protocol):
     _review_queue: ReviewQueue
 
     def today(self) -> str: ...
-    def _write_lock(self) -> AbstractContextManager[None]: ...
-    def find(self, mem_id: str) -> Memory | None: ...
-    def _check_ns_owner(self, ns: str, identity: str | None, role: str = "reader") -> None: ...
     def _save(self, mem: Memory) -> None: ...
     def _sync_indexes(self, mem: Memory, rel_path: str) -> None: ...
     def _active_rel(self, mem: Memory) -> str: ...
@@ -168,15 +165,9 @@ def feedback(store: LifecycleDeps, mem_id: str, agent: str, outcome: str = "succ
     feedback 内容不变零重编码（test_vector_index 行为钉）。"""
     if outcome not in FEEDBACK_OUTCOMES:
         raise ValueError(f"outcome must be one of {FEEDBACK_OUTCOMES}, got: {outcome!r}")
-    agent = store._resolve_identity(agent, "agent")
-    # 读-改-写全程临界区：find 在锁外时并发 feedback 同一记忆会读到同一
-    # 快照、后写覆盖前者，uses/confidence 丢更新（2026-10-05 并发测试实证）
-    with store._write_lock():
-        mem = store.find(mem_id)
+    with gate.open_for_write(store, mem_id, agent, role="agent") as (mem, agent):
         if mem is None:
             return {"found": False}
-        # 私有记忆只有属主可反馈：防外来 agent 刷 uses/confidence、混入 validated_by 或复活归档
-        store._check_ns_owner(mem.ns, agent, role="agent")
         # 冻结判定在本次登记之前：本调用自己登记的行不该冻结自己的事件
         frozen = mem.id in store._review_queue.pending_contradictions()
         if outcome == "obsolete":
@@ -259,16 +250,11 @@ def decay_sweep(store: LifecycleDeps) -> list[str]:
 
 
 def revive(store: LifecycleDeps, mem_id: str, reader: str | None = None) -> dict[str, Any]:
-    reader = store._resolve_identity(reader, "reader")
-    with store._write_lock():  # 读-改-写全程临界区（同 feedback 的丢更新防御）
-        mem = store.find(mem_id)
+    with gate.open_for_write(store, mem_id, reader, role="reader") as (mem, _reader):
         if mem is None:
             return {"found": False}
-        # revive 返回全文，与 get 同属按 id 读路径：私有 ns 仅属主可复活
-        store._check_ns_owner(mem.ns, reader)
         if mem.archived:
             store._move_to_active(mem)
-            store._save(mem)
             store._commit(f"revive {mem_id}")
     result = asdict(mem)
     result["found"] = True
@@ -308,14 +294,10 @@ def forget(
     返回恒含 found 键：命中返回删除前快照（archived 如实反映删除前状态）；
     不存在/已遗忘返回 {"found": False}（幂等）。
     """
-    agent = store._resolve_identity(agent, "agent")
     reason_text = _clean_reason(reason)
-    with store._write_lock():  # 读-改-写全程临界区（同 feedback 的丢更新防御）
-        mem = store.find(mem_id)
+    with gate.open_for_write(store, mem_id, agent, role="agent") as (mem, agent):
         if mem is None:
             return {"found": False}
-        # 私有记忆只有属主可遗忘：role=agent 与 feedback 同规
-        store._check_ns_owner(mem.ns, agent, role="agent")
         snapshot = asdict(mem)  # 删除前快照（archived 标记只为索引缝入参翻转，不落盘）
         src = store._archive_path(mem) if mem.archived else store._active_path(mem)
         # 索引移除复用归档移出的既有收口（_sync_indexes：活动必入索引、归档必不在索引）

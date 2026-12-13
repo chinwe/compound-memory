@@ -31,6 +31,7 @@ from typing import Any, Callable, Protocol
 
 from ..model import EVIDENCE_CONTRADICTION_COUNT, EVIDENCE_FAILURE_COUNT, Memory, evidence_view, zero_evidence
 from ..scoring import doc_text, dup_similarity_matrix, is_expired, recency_age
+from . import gate
 from ._deps import IdentityGateDeps, ScanDeps
 from .locking import _Batch
 
@@ -458,9 +459,7 @@ def distill_plan(
 
     reader：候选带正文返回，扫私有 ns 须属主（与 get/search 同规则）。
     """
-    store._check_ns(ns)
-    reader = store._resolve_identity(reader, "reader")
-    store._check_ns_owner(ns, reader)
+    reader = gate.gate_ns(store, ns, reader)
     now = store._clock()
     cands: list[Memory] = []
     for mem, _path in store._scan_parsed(store.ns_root / ns):

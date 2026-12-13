@@ -45,6 +45,7 @@ from ..model import (
 )
 from ..review_queue import ReviewQueue
 from ..scoring import is_expired, recency_age, tokenize
+from . import gate
 from ._deps import IdentityGateDeps, ScanDeps
 from .distill import blocking_skill_keys, key_duplicate_population
 from .lifecycle import is_decay_candidate
@@ -202,9 +203,7 @@ def dream(
 
     门禁在任何扫描之前：候选带正文，扫私有 ns 须属主（与 distill_plan 同规）。
     """
-    store._check_ns(ns)
-    reader = store._resolve_identity(reader, "reader")
-    store._check_ns_owner(ns, reader)
+    reader = gate.gate_ns(store, ns, reader)
     stats_before = store.stats()
     plan = store.distill_plan(
         window_days=window_days,
@@ -312,9 +311,7 @@ def dream_proposals(
     不吃 dream 的窗口与活性门。possible_dup_of 与 promotion 不进这份列表。
     私有 ns 须属主（列表带正文）。
     """
-    store._check_ns(ns)
-    reader = store._resolve_identity(reader, "reader")
-    store._check_ns_owner(ns, reader)
+    reader = gate.gate_ns(store, ns, reader)
     pending = store._review_queue.pending_contradictions()
     now = store._clock()
     groups: dict[tuple[str, str], list[Memory]] = {}
@@ -573,13 +570,10 @@ def dream_apply(
     不接受 forget，不把 possible_dup_of 放进包，不发明正文，不改 origin。
     私有 ns：reader 与 source 都须是属主（与读扫描 / 写落库同一谓词）。
     """
-    store._check_ns(ns)
-    resolved_source = store._resolve_identity(source, "source")
-    reader = store._resolve_identity(reader, "reader")
-    if not isinstance(resolved_source, str) or not resolved_source:
-        raise ValueError("dream-apply requires source")
-    store._check_ns_owner(ns, reader)
-    store._check_ns_owner(ns, resolved_source, role="source")
+    resolved_source = gate.gate_ns(
+        store, ns, source, role="source", empty_error="dream-apply requires source"
+    )
+    reader = gate.gate_ns(store, ns, reader)
     prepared = _normalize_actions(actions)
     stats_before = store.stats()
     plan = store.distill_plan(

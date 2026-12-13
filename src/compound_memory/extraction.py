@@ -52,14 +52,12 @@ from typing import Any, Literal
 from .model import MEMORY_TYPES
 from .scoring import doc_text, tokenize
 from .storage import MemoryStore
+from .storage.gate import gate_ns
 from .storage.validation import (
     check_content_size,
     check_key,
     check_lesson_role,
-    check_ns,
-    check_ns_owner,
     check_project,
-    resolve_identity,
 )
 
 SuggestedType = Literal["fact", "insight", "decision"]
@@ -951,12 +949,14 @@ def extract_apply(
     include_dups: bool = False,
 ) -> dict[str, Any]:
     """Explicit gated write path for extraction candidates (no LLM, CLI-only)."""
-    check_ns(ns)
+    resolved_source = gate_ns(
+        store,
+        ns,
+        source,
+        role="source",
+        empty_error="extract-apply requires a non-empty source",
+    )
     check_project(project)
-    resolved_source = resolve_identity(source, "source", store.agent_id)
-    if not isinstance(resolved_source, str) or not resolved_source.strip():
-        raise ValueError("extract-apply requires a non-empty source")
-    check_ns_owner(ns, resolved_source, role="source")
 
     validated = [_validate_candidate(i, item, project) for i, item in enumerate(candidates)]
 

@@ -34,6 +34,7 @@ from ..model import (
 )
 from ..scoring import DocStats, rank, tokenize
 from ..vector_index import VectorIndex
+from . import gate
 from ._deps import IdentityGateDeps
 from .validation import check_lesson_role, check_project, check_search_types
 from .visibility import is_retrievable
@@ -109,9 +110,7 @@ def search(
             store._check_ns_owner(private, reader)
             scopes.append(private)
     else:
-        store._check_ns(ns)
-        reader = store._resolve_identity(reader, "reader")
-        store._check_ns_owner(ns, reader)
+        reader = gate.gate_ns(store, ns, reader)
         scopes = [ns]
     now = store._clock()
     q_tokens = tokenize(query)
@@ -180,11 +179,9 @@ def explain(store: SearchDeps, mem_id: str, reader: str | None = None) -> dict[s
     仅属主，reader 角色；按 id 动词门禁在 find 之后）。入口仅 store + CLI——
     MCP 恰好 5 tool 红线不动，单条证据视图不经 memory_get 扩参（#44 载体裁决）。
     """
-    reader = store._resolve_identity(reader, "reader")
-    mem = store.find(mem_id)
+    mem, _reader = gate.load_for_read(store, mem_id, reader)
     if mem is None:
         return {"found": False}
-    store._check_ns_owner(mem.ns, reader)
     ev = evidence_view(mem)
     return {
         "found": True,
@@ -322,8 +319,7 @@ def lexical_candidates(
     reader = store._resolve_identity(reader, "reader")
     check_project(project)
     for ns in nss:
-        store._check_ns(ns)
-        store._check_ns_owner(ns, reader)
+        gate.gate_ns(store, ns, reader)
     return candidates(store, q_tokens, nss, project=project)
 
 
