@@ -77,6 +77,14 @@ def build_steps(
     checks_steps = [
         Step("mypy", mypy_cmd),
         Step("check_git_calls", [python_exe, str(repo_root / "scripts" / "check_git_calls.py")]),
+        Step(
+            "check_write_lock",
+            [
+                python_exe,
+                str(repo_root / "verification" / "feedback-write-lock" / "check.py"),
+                "--no-tlc",
+            ],
+        ),
         Step("validate_plugins", [python_exe, str(repo_root / "scripts" / "validate_plugins.py")]),
         Step("equivalence_smoke", [python_exe, str(repo_root / "scripts" / "equivalence_smoke.py")]),
         Step(

@@ -18,6 +18,7 @@ The harm is silent: the caller still gets a successful feedback, and the file lo
 Re-run the check if the diff touches any of these. A change that does not touch them is outside this proof.
 
 - `src/compound_memory/storage/lifecycle.py` — `feedback`, `_record_event`, `fold_success`, `fold_failure`
+- `src/compound_memory/storage/gate.py` — `open_for_write`, `_open_for_write_cm` (`with store._write_lock()` around `find` and `yield`)
 - `src/compound_memory/storage/locking.py` — `WriteLocker.write_lock` (mutex, `_local.lock_depth`, `_lock_exclusive`, yield, unlock, release)
 - `src/compound_memory/storage/files.py` — `find` (each call parses a new `Memory`; the model treats that as the snapshot)
 - `src/compound_memory/storage/facade.py` — `MemoryStore._write_lock`, `MemoryStore._write_lock_depth` (the runtime probe reads the depth)
@@ -34,7 +35,7 @@ From the repo root, with Java 11+ on `PATH` (this check pins TLC 2.19, tlaplus 1
 uv run python verification/feedback-write-lock/check.py
 ```
 
-Exit 0 is a pass. Anything else is a fail. The first run downloads `tla2tools-1.7.4.jar` into `verification/feedback-write-lock/.cache/` (gitignored) and checks its sha256. The checker puts `src/` first on `sys.path`, so it imports the working tree, not an older installed wheel.
+Exit 0 is a pass. Anything else is a fail. The first run downloads `tla2tools-1.7.4.jar` into `verification/feedback-write-lock/.cache/` (gitignored) and checks its sha256. The checker puts `src/` first on `sys.path`, so it imports the working tree, not an older installed wheel. Pass `--no-tlc` to run the AST correspondence and runtime write-lock probe without Java/TLC (used by `scripts/verify.py --mode checks`).
 
 Read every TLC result with pstack `/statechart`. On a violation it shows the shortest path in plain words. On a pass it draws how the two feedbacks move. Refer to that skill by name only.
 
@@ -43,7 +44,7 @@ Read every TLC result with pstack `/statechart`. On a violation it shows the sho
 The command prints one of these labels. Trust the label before editing the product or the property.
 
 - **PROPERTY FAIL** — the working tree broke the promise. Either `feedback` called `find` or `_save` while `_write_lock_depth` was 0, or `write_lock` reads depth before `self._mutex.acquire`, or it yields after `self._mutex.release`, or the reentry test is no longer `self._local.lock_depth`. That is a real bug. The trace from `FeedbackWriteLockBroken.cfg` (when the failure is `find` outside the `with`) is the same bug in the model's words: writer `a` reads `uses = 0` before the lock, writer `b` reads `uses = 0` before `a` has `_save`d, both write 1, and both reach `done` with `uses = 1`. Replay that against `MemoryStore.feedback` if you need a file on disk. Do not weaken `NoLostFeedbackUpdate`. Do not set `ReadOutsideLock = FALSE` in the broken config.
-- **CORRESPONDENCE FAIL** — the source no longer has the steps the model names (one `with store._write_lock()` in `feedback`; `find`, `_record_event`, `fold_success`, `fold_failure`, and `_save` in that body and not outside it; `write_lock` still has acquire, one thread-local depth test, `_lock_exclusive`, yield, release). Read the diff. Renaming a function, or splitting the `with`, is a modeling change: retarget the TLA actions and the AST names in `check.py` to the new code, then re-run. If the new order lets `find` happen before the lock, or lets the other thread take the reentry path, update the model to that order and TLC will violate `NoLostFeedbackUpdate`. That violation is a real bug. Leave the property.
+- **CORRESPONDENCE FAIL** — the source no longer has the steps the model names (one `with gate.open_for_write(...)` in `feedback` delegating to `_open_for_write_cm` with one `with store._write_lock()` around `find` and `yield`, or an inline `with store._write_lock()`; `_record_event`, `fold_success`, `fold_failure`, and `_save` inside that body and not outside it; `write_lock` still has acquire, one thread-local depth test, `_lock_exclusive`, yield, release). Read the diff. Renaming a function, or splitting the `with`, is a modeling change: retarget the TLA actions and the AST names in `check.py` to the new code, then re-run. If the new order lets `find` happen before the lock, or lets the other thread take the reentry path, update the model to that order and TLC will violate `NoLostFeedbackUpdate`. That violation is a real bug. Leave the property.
 - **MODEL FAIL** — correspondence and the runtime probe passed, but TLC on `FeedbackWriteLock.cfg` did not. The model disagrees with itself or with TLC. Fix the model, not product code, unless you replay the trace through `feedback` and watch `uses` drop. A state graph shallower than 20, or fewer than 40 distinct states, is a vacuous model, not a proof.
 - **BROKEN-MODEL FAIL** — `ReadOutsideLock = TRUE` did not violate `NoLostFeedbackUpdate`. The check can no longer fail. Restore a broken variant that loses the update. Do not report a pass.
 - **TOOL FAIL** — Java missing, the jar sha256 did not match, or the download failed. Not a product bug.
@@ -66,13 +67,13 @@ Confirmed against that commit: the covered product files above match the model, 
 
 | Model action | Code |
 | --- | --- |
-| `Begin` | `lifecycle.feedback` enters `with store._write_lock()` |
-| `FindOutside` | `lifecycle.py` `store.find` placed before that `with` (broken config only) |
+| `Begin` | `lifecycle.feedback` enters `with gate.open_for_write(...)` → `gate._open_for_write_cm` enters `with store._write_lock()` |
+| `FindOutside` | `gate._open_for_write_cm` / `lifecycle.py` `store.find` placed before that `with` (broken config only) |
 | `AcquireMutex` | `locking.py` `WriteLocker.write_lock` `self._mutex.acquire()` |
 | `CheckDepth` | same function, `if self._local.lock_depth > 0` |
 | `TakeFlock` | same function, `_lock_exclusive` |
 | `Enter` | same function, `self._local.lock_depth += 1` |
-| `FindInside` | `lifecycle.py` `feedback`, `mem = store.find(mem_id)` inside the `with` |
+| `FindInside` | `gate.py` `_open_for_write_cm`, `mem = store.find(mem_id)` inside the `with` |
 | `Bump` | `lifecycle.py` `_record_event`, `mem.uses += 1` |
 | `Save` | `lifecycle.py` `feedback`, `store._save(mem)` |
 | `Exit` | `locking.py` `write_lock`, depth `-= 1` and `_unlock_fd` when this acquire took the flock |

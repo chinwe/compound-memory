@@ -62,7 +62,7 @@ uv run --directory <仓库绝对路径> compound-memory init
 
 ### 统一约定（各宿主必须一致）
 
-- **`source` agent id**：WorkBuddy → `agent-workbuddy`；ZCode → `agent-zcode`；Claude Code → `agent-claude`；Cursor → `agent-cursor`；DeepSeek Harness → `agent-deepseek`。id 用宿主标识而非个性化名字（如 TARS），保证稳定不随命名变化；跨 Agent 验证加分依赖 id 互不相同。这个值必须同时写进 `COMPOUND_MEMORY_AGENT_ID`。
+- **`source` agent id**：WorkBuddy → `agent-workbuddy`；ZCode → `agent-zcode`；Claude Code → `agent-claude`；Cursor → `agent-cursor`；DeepSeek Harness → `agent-dsh`。id 用宿主标识而非个性化名字（如 TARS），保证稳定不随命名变化；跨 Agent 验证加分依赖 id 互不相同。这个值必须同时写进 `COMPOUND_MEMORY_AGENT_ID`。
 - **namespace**：默认写 `_shared`（全体可见）；`agent-<name>` 是私有区，仅属主可写、读/反馈/关联也须属主身份（`reader`/`agent` 填自己的 agent id，缺省即拒绝）。检索不传 `ns` 时自动并搜自有私有区（双通道）。ns 只允许字符 `[A-Za-z0-9_-]`（ns 会被直接拼进存储路径，含 `../`、`/`、`*` 等一律 ValueError，2026-10-05 审计加固）。日常任务一律用默认值即可。
 - **进程身份注入（必配）**：宿主配置的 `env` 必须设 `COMPOUND_MEMORY_AGENT_ID: <本宿主 agent id>`，值稳定且不能由不可信方随意改。注入后存储层以进程身份裁决一切自报身份（source/reader/agent）：缺省自动补真值、等价形式（`agent-x`/`x`）归一化、矛盾响亮拒绝——模型谎报身份失效，伪造 source 污染跨 Agent 验证的通道一并关闭。未注入则退回自报身份：协作边界，不是安全边界，调用方可以冒充其他 agent 的命名空间，**不要**在这种配置下共享 `_shared`。这是共享部署的硬失败：`stats` 与 `doctor` 在未设置或空白时退出码 1（JSON 诊断仍打印到 stdout，告警在 stderr）。MCP 五个工具不因此中断，server 启动日志与 `stats.attestation` 仍把未注入标成 warning。与 ns（`_shared` / `agent-*`）正交的是 `project`（适用性），身份管的是谁能写谁的 ns。
 - **project 作用域（按需声明）**：项目专属的记忆（该项目才用的约定/配置/踩坑）写入与检索都带 `project=<slug>`（小写短横线 slug，如 `agenthub`）；跨项目通用的事实不标注。检索缺省 **fail-closed**：不传 `project` 只见全局记忆——「没声明项目 = 全局会话」，项目记忆不外溢进一般会话（ADR 0010）。CLI 侧另有 `COMPOUND_MEMORY_PROJECT` env 回退便利通道（adapter 层读，store 自身不读环境变量；MCP server 全局一份、按项目注入无处落地，显式传参是主语义）。`link` 不限 project（同 ns 即可互链）；蒸馏产物继承源的 project；蒸馏/衰减/复活/stats/review 队列保持库级不过滤。
@@ -230,9 +230,17 @@ Three protocol rules (same as §6; point a Cursor rule at `skills/compound-memor
 2. After actually using a hit, `memory_feedback` with your agent id (`success` when it helped, `failure` / `contradiction` / `obsolete` / `unknown` when it did not).
 3. At the end of the session, `memory_write` only stable facts (preferences, conventions, environment constraints, pitfalls) — not scratch notes. `content` over 262144 characters is rejected.
 
-## 5. DeepSeek Harness (dsh) ⬜
+## 5. DeepSeek Harness (dsh) ✅
 
-dsh 通过 MCP client 插件 `@deepseek-ai/dsh-mcp-client` 接入，一个插件实例对应一个 server。本地 server 用 stdio，配置写在 profile patch 文件 `~/.dsh/profiles/web/cordis.patch.yml`：
+**推荐通过伴生 bundle [`dsh-compound-memory`](https://github.com/chinwe/dsh-compound-memory) 一键安装**：
+
+```bash
+dsh plugin --profile web add dsh-compound-memory
+```
+
+该 bundle 会自动注册 MCP stdio server（`uvx --from compound-memory compound-memory-server`，默认 `COMPOUND_MEMORY_AGENT_ID=agent-dsh`，可通过环境变量覆盖）、挂载随包 `skills/compound-memory` 技能，并在每个会话首次进入模型步骤时注入一次短使用提醒。
+
+如需手工接入，可在 profile patch 文件 `~/.dsh/profiles/web/cordis.patch.yml` 中配置宿主内置的 `@deepseek-ai/dsh-mcp-client`：
 
 ```yaml
 - insert:
@@ -245,7 +253,7 @@ dsh 通过 MCP client 插件 `@deepseek-ai/dsh-mcp-client` 接入，一个插件
       args: ['--from', 'compound-memory', 'compound-memory-server']
       env:
         COMPOUND_MEMORY_ROOT: "$HOME/.agents/memory"
-        COMPOUND_MEMORY_AGENT_ID: agent-deepseek
+        COMPOUND_MEMORY_AGENT_ID: agent-dsh
       failOnStartupError: true
 ```
 
@@ -254,9 +262,10 @@ dsh 通过 MCP client 插件 `@deepseek-ai/dsh-mcp-client` 接入，一个插件
 - `serverName` 是工具命名空间（`mcp__compound-memory__memory_search`），`[A-Za-z0-9_-]{1,32}` 且实例间唯一；
 - `failOnStartupError: true` 让启动失败响亮暴露（调试期建议开着，稳定后可关）；
 - 工具调用默认超时 60s（`toolCallTimeoutMs` 可调），本 server 全部为本地文件操作，不会触及；
-- 重启 `dsh` 后验证：`dsh web --dump-config | grep -A3 mcp`，并确认工具已注册（`memory_write/search/get/link/feedback` 五个）。
+- 重启 `dsh` 后验证：`dsh --profile web --dump-config | grep -A3 mcp`，并确认工具已注册（`memory_write/search/get/link/feedback` 五个）；
+- 若既有手工配置一直使用 `agent-deepseek` 并希望保留原私有命名空间，可在启动 `dsh` 前显式设置 `COMPOUND_MEMORY_AGENT_ID=agent-deepseek` 覆盖默认值。
 
-**使用规则注入**：dsh 的模型层与工具层解耦，规则写在对应 preset/系统提示的 agent 指令文件里（Standard preset 的 system prompt 位置随版本变化，以 `~/.dsh/profiles/` 下实际 preset 为准），内容同样引用 §6。
+**使用规则注入**：安装 `dsh-compound-memory` bundle 后自动挂载 `/compound-memory` 技能与每会话一次的规则提醒；手工接入时，规则写在对应 preset/系统提示的 agent 指令文件里，内容同样引用 §6。
 
 ---
 

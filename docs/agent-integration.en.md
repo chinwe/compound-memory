@@ -43,11 +43,13 @@ Use a stable host id, and pass that same string as `source` / `agent` / `reader`
 | ZCode | `agent-zcode` |
 | Claude Code | `agent-claude` |
 | Cursor | `agent-cursor` |
-| DeepSeek Harness | `agent-deepseek` |
+| DeepSeek Harness | `agent-dsh` |
 
 WorkBuddy and CodeBuddy can install the plugin from this repository instead of pasting MCP JSON: `/plugin marketplace add chinwe/compound-memory`, then `/plugin install compound-memory@compound-memory`. That sets `COMPOUND_MEMORY_AGENT_ID=agent-workbuddy`. Install notes: [`integrations/workbuddy/README.md`](../integrations/workbuddy/README.md).
 
 ZCode can install a plugin from this repository instead of pasting MCP JSON: clone it, then in the desktop app add the clone path as a plugin marketplace (**Plugin Marketplace → Add → Add Plugin Marketplace**) and install **Compound Memory (ZCode)** under **Personal → compound-memory**. ZCode reads the repository-root `.claude-plugin/marketplace.json` as its catalog. That sets `COMPOUND_MEMORY_AGENT_ID=agent-zcode`. The plugin's MCP server is named `compound-memory`; keep only one of it and the hand-written `~/.zcode/cli/config.json` server. Install notes: [`integrations/zcode/README.md`](../integrations/zcode/README.md).
+
+DeepSeek Harness can install the companion bundle [`dsh-compound-memory`](https://github.com/chinwe/dsh-compound-memory) (`dsh plugin --profile web add dsh-compound-memory`), which launches `compound-memory-server` with default `COMPOUND_MEMORY_AGENT_ID=agent-dsh`, mounts the bundled skill, and injects a short once-per-session usage reminder.
 
 **Verify:** ask the agent to call `memory_search` (any keyword). A `{"hits": [...]}` body means the server is connected. Or run `uvx --from compound-memory compound-memory doctor` (JSON on stdout, warnings on stderr). Restart the host if it loads MCP servers only at startup.
 
