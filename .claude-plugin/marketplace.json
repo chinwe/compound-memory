@@ -10,7 +10,7 @@
       "name": "compound-memory",
       "source": "./integrations/claude",
       "description": "Local multi-agent shared memory MCP (5 tools) via uvx from PyPI",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "category": "productivity",
       "tags": [
         "mcp",
@@ -22,7 +22,7 @@
       "name": "compound-memory-zcode",
       "source": "./integrations/zcode",
       "description": "Local multi-agent shared memory MCP (5 tools) via uvx from PyPI (ZCode)",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "category": "productivity",
       "tags": [
         "mcp",

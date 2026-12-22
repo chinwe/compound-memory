@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.5.17 - 2026-12-22
+
+- Hardens optional vector and embedding degradation paths: `vector_engine.SQLITE_VEC_OK` now requires `sqlite3.Connection.enable_load_extension`, `SqliteVecEngine.open()` and `rebuild()` catch `AttributeError` without leaking connection handles so Python builds lacking loadable SQLite extensions cleanly degrade to `lexical / engine-unavailable`; `embedding.py` parses `COMPOUND_MEMORY_EMBEDDING_MODEL` and `COMPOUND_MEMORY_EMBEDDING_DIM` defensively with warning + default fallback; `storage/review.py::may_clear` backfills resolved private namespaces onto contradiction rows so denial errors name the real namespace; updates `verification/feedback-write-lock/check.py` for `storage/gate.py::open_for_write` and wires `--no-tlc` correspondence + runtime checks into `scripts/verify.py`; unifies DeepSeek Harness agent id to `agent-dsh` across docs and canonical `SKILL.md` and documents CLI `report` / `brief` (#146).
+- Adds a scoped, reentrant, read-only `ScanSnapshot` context manager (`liveness.py`, `MemoryStore.scan_snapshot()`, `open_scan_snapshot`) shared across `dream`, `dream --propose`, `maintain`, and `stats`, reducing offline maintenance physical scans from 7–9 down to 2 (`ns_root` and `archive_root`, ~60–69% latency reduction on 1,000-memory stores) while invalidating on every write boundary (`_write_lock`, `batch`, `_save`, `_archive`, `_move_to_active`) and before `decay_sweep` in `maintain --with-decay` (#147).
+- WorkBuddy/CodeBuddy and ZCode marketplace plugins bumped to 0.1.9 for compound-memory 0.5.17 alignment. Outside the PyPI sdist and wheel.
+- Claude Code marketplace plugin bumped to 0.1.10 so marketplace clients refresh against compound-memory 0.5.17. The bundled skill stays the thin wrapper, and deep rules stay at the canonical skill URL. Outside the PyPI sdist and wheel.
+
 ## 0.5.16 - 2026-12-13
 
 - Consolidates storage entry gating and locked by-id record loading into `src/compound_memory/storage/gate.py` (`gate_ns`, `load_for_read`, `open_for_write`, `open_pair_for_write`) with narrow `ReadByIdDeps` and `LockedWriteDeps` protocols in `storage/_deps.py`, migrating all 16 call sites across storage, report, skill export, and extraction, unifying write-side private-namespace rejection in `storage/writing.py`, removing a duplicate `_save` in `lifecycle.revive`, and recording an addendum in `docs/adr/0003-storage-package-boundaries.md` (#142).
