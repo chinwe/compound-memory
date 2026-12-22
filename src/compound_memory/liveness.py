@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import Callable
+from types import TracebackType
 
 from .model import Memory
 
@@ -68,3 +70,78 @@ class ScanWindow:
         if self._pairs is None:
             self._pairs = scan()
         return self._pairs
+
+
+class ScanSnapshot:
+    """只读离线命令的扫描快照上下文（dream / maintain / stats 共享扫描）。
+
+    与 ScanWindow 同源：仅在显式只读上下文内生效、退出最外层上下文或遇到任意
+    写操作立即清空缓存。首次扫描根（ns_root 或 archive_root）或其子目录时，
+    按排序路径顺序物理扫描整棵根树并缓存 (Memory, Path) 列表；后续对同根或
+    命名空间子目录的扫描直接按路径前缀过滤，不重复读盘与解析 YAML。
+    """
+
+    def __init__(self, roots: Sequence[Path] = ()) -> None:
+        self._roots: tuple[Path, ...] = tuple(roots)
+        self._depth: int = 0
+        self._entries: dict[Path, list[tuple[Memory, Path]]] = {}
+
+    @property
+    def active(self) -> bool:
+        return self._depth > 0
+
+    def __enter__(self) -> ScanSnapshot:
+        self._depth += 1
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self._depth = max(0, self._depth - 1)
+        if self._depth == 0:
+            self._entries.clear()
+
+    def invalidate(self) -> None:
+        """立即清空缓存条目（写动词或显式失效时调用，防止旧快照跨写泄漏）。"""
+        self._entries.clear()
+
+    def _match_root(self, base: Path) -> Path | None:
+        for root in self._roots:
+            if base == root or base.is_relative_to(root):
+                return root
+        return None
+
+    def scan(
+        self,
+        base: Path,
+        scanner: Callable[[Path], Iterator[tuple[Memory, Path]]],
+    ) -> Iterator[tuple[Memory, Path]]:
+        """上下文外直通 scanner；上下文内按根缓存并按路径前缀过滤，保持排序不变。"""
+        if self._depth <= 0:
+            return scanner(base)
+        root = self._match_root(base)
+        if root is None:
+            return scanner(base)
+        entries = self._entries.get(root)
+        if entries is None:
+            entries = list(scanner(root))
+            self._entries[root] = entries
+        if base == root:
+            return iter(entries)
+        return (pair for pair in entries if pair[1].is_relative_to(base))
+
+
+def open_scan_snapshot(store: object) -> AbstractContextManager[object]:
+    """若 store 提供 scan_snapshot() 则进入快照上下文，否则回退 nullcontext。
+
+    保持 DreamDeps / StatsDeps / _MaintainStore 向后兼容，测试替身无需实现快照。
+    """
+    factory = getattr(store, "scan_snapshot", None)
+    if callable(factory):
+        ctx = factory()
+        if isinstance(ctx, AbstractContextManager):
+            return ctx
+    return nullcontext()

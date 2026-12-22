@@ -35,6 +35,7 @@ import datetime as dt
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from ..liveness import open_scan_snapshot
 from ..model import (
     EVIDENCE_CONTRADICTION_COUNT,
     EVIDENCE_FAILURE_COUNT,
@@ -196,16 +197,17 @@ def dream(
     门禁在任何扫描之前：候选带正文，扫私有 ns 须属主（与 distill_plan 同规）。
     """
     reader = gate.gate_ns(store, ns, reader)
-    stats_before = store.stats()
-    plan = store.distill_plan(
-        window_days=window_days,
-        min_uses=min_uses,
-        min_confidence=min_confidence,
-        ns=ns,
-        reader=reader,
-    )
-    signals = _decay_signals(store, ns)
-    stats_after = store.stats()
+    with open_scan_snapshot(store):
+        stats_before = store.stats()
+        plan = store.distill_plan(
+            window_days=window_days,
+            min_uses=min_uses,
+            min_confidence=min_confidence,
+            ns=ns,
+            reader=reader,
+        )
+        signals = _decay_signals(store, ns)
+        stats_after = store.stats()
     return {
         "ns": ns,
         "dry_run": True,

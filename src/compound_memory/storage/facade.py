@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, overload
 
 from ..index import Index
-from ..liveness import ScanWindow
+from ..liveness import ScanSnapshot, ScanWindow
 from ..model import Memory
 from ..review_queue import ReviewQueue
 from ..vector_index import VectorIndex
@@ -67,6 +67,8 @@ class MemoryStore:
         # 读动词内的 scan 共享窗口（#41：词法/向量对账共享一遍 scan；search 开启，
         # 显式 rebuild 与写路径恒 fresh——见 indexing.scan_pairs）
         self._scan_window = ScanWindow()
+        # 离线只读编排（dream / maintain / stats）的扫描快照；退出上下文或任意写操作即清空
+        self._scan_snapshot = ScanSnapshot((self.ns_root, self.archive_root))
         self._ensure_layout()
         if self.git_enabled and not (self.root / ".git").exists():
             # init commit 仅限首次创建：__init__ 在每次 CLI/MCP 启动都会执行，
@@ -112,13 +114,23 @@ class MemoryStore:
         - 嵌套 batch 是调用方错误（ValueError）；feedback/link 等动词的 commit
           在批内同样延迟（_commit 单点拦截），各动词无需批式特化版本。
         """
-        with self._locking.batch(message, self.index, self.vector_index, self._commit) as handle:
-            yield handle
+        self._scan_snapshot.invalidate()
+        try:
+            with self._locking.batch(message, self.index, self.vector_index, self._commit) as handle:
+                yield handle
+        finally:
+            self._scan_snapshot.invalidate()
 
     # ---------- 跨进程写锁（机制件 locking 的薄委托） ----------
 
-    def _write_lock(self) -> AbstractContextManager[None]:
-        return self._locking.write_lock()
+    @contextmanager
+    def _write_lock(self) -> Iterator[None]:
+        self._scan_snapshot.invalidate()
+        with self._locking.write_lock():
+            try:
+                yield
+            finally:
+                self._scan_snapshot.invalidate()
 
     @property
     def _write_lock_depth(self) -> int:
@@ -151,6 +163,7 @@ class MemoryStore:
         return paths.archive_path(self.root, mem)
 
     def _save(self, mem: Memory) -> None:
+        self._scan_snapshot.invalidate()
         files.save(mem, self.root)
 
     @staticmethod
@@ -160,8 +173,14 @@ class MemoryStore:
     def _parse_for_scan(self, path: Path) -> Memory | None:
         return files.parse_for_scan(path)
 
+    def scan_snapshot(self) -> ScanSnapshot:
+        """只读离线扫描快照上下文（dream / maintain / stats 共用，嵌套可重入）。"""
+        return self._scan_snapshot
+
     def _scan_parsed(self, base: Path) -> Iterator[tuple[Memory, Path]]:
-        return files.scan_parsed(base)
+        if self._locking.lock_depth > 0:
+            return files.scan_parsed(base)
+        return self._scan_snapshot.scan(base, files.scan_parsed)
 
     def find(self, mem_id: str) -> Memory | None:
         return files.find(mem_id, self.root)
@@ -337,10 +356,12 @@ class MemoryStore:
 
     def _archive(self, mem: Memory) -> None:
         """归档薄委托：review/distill 的 Deps 与 tests 播种触达面。"""
+        self._scan_snapshot.invalidate()
         return lifecycle.archive(self, mem)
 
     def _move_to_active(self, mem: Memory) -> None:
         """复活搬移薄委托：feedback/revive 经属性查找回跳。"""
+        self._scan_snapshot.invalidate()
         return lifecycle.move_to_active(self, mem)
 
     # ---------- 蒸馏（确定性段；判断/摘要交调用方 Agent，CONTEXT.md: Distillation） ----------

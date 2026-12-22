@@ -9,10 +9,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Callable
 
-from compound_memory.liveness import ScanWindow, dirs_newer_than
+from compound_memory.liveness import ScanSnapshot, ScanWindow, dirs_newer_than, open_scan_snapshot
 from compound_memory.model import Memory
 
 STAMP = 1_000_000_000_000  # 任意基准 stamp；新旧关系由 os.utime 注入，不依赖真实时钟
@@ -136,3 +137,99 @@ class TestScanWindow:
         """消费方（两份缓存对账）只迭代不修改的前提：窗口交出的是同一份引用。"""
         win, _, scan = self._window_with_counter()
         assert win.pairs(scan) is win.pairs(scan)
+
+
+class TestScanSnapshot:
+    """只读离线扫描快照的协议单点测试：根缓存、子目录前缀过滤、嵌套与失效。"""
+
+    def _mem(self, mem_id: str, ns: str) -> Memory:
+        return Memory(id=mem_id, ns=ns, type="fact", source="t", created="2026-01-01", content="x")
+
+    def test_inactive_snapshot_passes_through_without_caching(self, tmp_path: Path):
+        ns_root = tmp_path / "namespaces"
+        snap = ScanSnapshot((ns_root,))
+        calls: list[Path] = []
+        p1 = ns_root / "_shared" / "fact" / "m1.md"
+
+        def scanner(base: Path) -> Iterator[tuple[Memory, Path]]:
+            calls.append(base)
+            yield self._mem("m1", "_shared"), p1
+
+        assert list(snap.scan(ns_root, scanner)) == [(self._mem("m1", "_shared"), p1)]
+        assert list(snap.scan(ns_root, scanner)) == [(self._mem("m1", "_shared"), p1)]
+        assert calls == [ns_root, ns_root]
+
+    def test_caches_root_filters_subdirs_and_avoids_prefix_collision(self, tmp_path: Path):
+        ns_root = tmp_path / "namespaces"
+        archive_root = tmp_path / "archive"
+        snap = ScanSnapshot((ns_root, archive_root))
+        entries = [
+            (self._mem("m1", "ns_a"), ns_root / "ns_a" / "fact" / "m1.md"),
+            (self._mem("m2", "ns_a"), ns_root / "ns_a" / "fact" / "m2.md"),
+            (self._mem("m3", "ns_ab"), ns_root / "ns_ab" / "fact" / "m3.md"),
+        ]
+        calls: list[Path] = []
+
+        def scanner(base: Path) -> Iterator[tuple[Memory, Path]]:
+            calls.append(base)
+            for mem, path in entries:
+                if path.is_relative_to(base):
+                    yield mem, path
+
+        with snap:
+            # First scan on a subdirectory still populates the root cache once
+            sub_a = list(snap.scan(ns_root / "ns_a", scanner))
+            full = list(snap.scan(ns_root, scanner))
+            sub_ab = list(snap.scan(ns_root / "ns_ab", scanner))
+            unknown = list(snap.scan(tmp_path / "other", scanner))
+
+        assert [m.id for m, _ in sub_a] == ["m1", "m2"]
+        assert [m.id for m, _ in full] == ["m1", "m2", "m3"]
+        assert [m.id for m, _ in sub_ab] == ["m3"]
+        assert unknown == []
+        assert calls == [ns_root, tmp_path / "other"]
+
+    def test_reentrant_context_clears_only_on_outermost_exit_and_invalidate(self, tmp_path: Path):
+        ns_root = tmp_path / "namespaces"
+        snap = ScanSnapshot((ns_root,))
+        calls: list[Path] = []
+        p1 = ns_root / "_shared" / "fact" / "m1.md"
+
+        def scanner(base: Path) -> Iterator[tuple[Memory, Path]]:
+            calls.append(base)
+            yield self._mem("m1", "_shared"), p1
+
+        with snap:
+            assert snap.active
+            list(snap.scan(ns_root, scanner))
+            with snap:
+                list(snap.scan(ns_root / "_shared", scanner))
+            assert snap.active
+            list(snap.scan(ns_root, scanner))
+            assert len(calls) == 1
+            snap.invalidate()
+            list(snap.scan(ns_root, scanner))
+            assert len(calls) == 2
+
+        assert not snap.active
+        with snap:
+            list(snap.scan(ns_root, scanner))
+        assert len(calls) == 3
+
+    def test_open_scan_snapshot_supports_doubles_without_snapshot(self, tmp_path: Path):
+        class _Double:
+            pass
+
+        with open_scan_snapshot(_Double()):
+            pass
+
+        ns_root = tmp_path / "namespaces"
+        snap = ScanSnapshot((ns_root,))
+
+        class _StoreLike:
+            def scan_snapshot(self) -> ScanSnapshot:
+                return snap
+
+        with open_scan_snapshot(_StoreLike()):
+            assert snap.active
+        assert not snap.active
