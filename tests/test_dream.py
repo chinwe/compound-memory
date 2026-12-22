@@ -205,3 +205,86 @@ class TestDreamCli:
         assert "read-only" in text
         assert "distill" in text
         assert "forget" in text
+
+
+class TestDreamScanSnapshot:
+    def test_dream_performs_only_two_physical_scans(
+        self, store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        from compound_memory.storage import files
+
+        _seed(store)
+        scanned_bases: list[Path] = []
+        real_scan = files.scan_parsed
+
+        def _counted(base: Path):
+            scanned_bases.append(base)
+            return real_scan(base)
+
+        monkeypatch.setattr(files, "scan_parsed", _counted)
+        report = store.dream(ns="_shared")
+
+        assert report["dry_run"] is True
+        assert scanned_bases == [store.ns_root, store.archive_root]
+        assert not store._scan_snapshot.active
+
+    def test_cli_dream_propose_reuses_snapshot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ):
+        from compound_memory.storage import files
+
+        root = tmp_path / "dream-propose-root"
+        store = MemoryStore(root, clock=lambda: CLOCK_DATE, embedder=None)
+        for day, suffix in ((1, "a"), (2, "b"), (3, "c")):
+            res = store.write(
+                content=f"compound memory shared proposal content item {suffix}",
+                type="episode",
+                source="agent-cli",
+                key="shared-key",
+                created=_days_ago(day),
+            )
+            store.feedback(res["id"], "agent-cli")
+
+        scanned_bases: list[Path] = []
+        real_scan = files.scan_parsed
+
+        def _counted(base: Path):
+            scanned_bases.append(base)
+            return real_scan(base)
+
+        monkeypatch.setattr(files, "scan_parsed", _counted)
+        assert cli_main(["--root", str(root), "dream", "--ns", "_shared", "--propose"]) == 0
+        captured = capsys.readouterr()
+        report = json.loads(captured.out)
+        assert report["dry_run"] is True
+        assert (root / "distill" / "dream-proposals.json").is_file()
+        assert len(scanned_bases) == 2
+        assert set(scanned_bases) == {store.ns_root, store.archive_root}
+
+    def test_write_verb_invalidates_active_snapshot(self, store: MemoryStore):
+        _seed(store)
+        with store.scan_snapshot():
+            before = store.stats()
+            store.write(content="新写入的记忆", type="fact", source="agent-a")
+            after_write = store.stats()
+            assert after_write["active"] == before["active"] + 1
+            archived = store.decay_sweep()
+            assert len(archived) == 1
+            after_decay = store.stats()
+            assert after_decay["archived"] == after_write["archived"] + 1
+            assert after_decay["active"] == after_write["active"] - 1
+
+    def test_unparseable_file_warning_preserved_on_initial_snapshot_scan(
+        self, store: MemoryStore, caplog: pytest.LogCaptureFixture
+    ):
+        _seed(store)
+        corrupt = store.ns_root / "_shared" / "fact" / "broken.md"
+        corrupt.parent.mkdir(parents=True, exist_ok=True)
+        corrupt.write_text("not valid frontmatter\n", encoding="utf-8")
+
+        with caplog.at_level("WARNING", logger="compound_memory.storage.files"):
+            report = store.dream(ns="_shared")
+
+        assert report["dry_run"] is True
+        assert any("skipping unparseable memory file" in rec.message for rec in caplog.records)
+        assert any("scan skipped 1 unparseable memory file(s)" in rec.message for rec in caplog.records)

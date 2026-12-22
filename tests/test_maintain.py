@@ -309,3 +309,71 @@ class TestDailyMaintainScript:
         assert not (root / "distill" / "dream-proposals.json").exists()
         assert "step=decay skipped" in proc.stderr
         assert "FAILED" not in proc.stderr
+
+
+class TestMaintainScanSnapshot:
+    def test_run_maintain_without_decay_performs_two_physical_scans(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from compound_memory.ops import run_maintain
+        from compound_memory.storage import files
+
+        root = _init_root(tmp_path)
+        _seed_stale(root)
+        store = MemoryStore(root, clock=lambda: CLOCK_DATE, remover=sandbox_safe_remove, embedder=None)
+        scanned_bases: list[Path] = []
+        real_scan = files.scan_parsed
+
+        def _counted(base: Path):
+            scanned_bases.append(base)
+            return real_scan(base)
+
+        monkeypatch.setattr(files, "scan_parsed", _counted)
+        result = run_maintain(
+            store=store,
+            window_days=30,
+            min_uses=1,
+            min_confidence=0.5,
+            ns="_shared",
+            reader=None,
+            with_decay=False,
+        )
+
+        assert result.ok is True
+        assert result.steps == ("dream", "health-snapshot")
+        assert scanned_bases == [store.ns_root, store.archive_root]
+        assert not store._scan_snapshot.active
+
+    def test_run_maintain_with_decay_invalidates_snapshot_before_decay_and_updates_health(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from compound_memory.ops import run_maintain
+
+        root = _init_root(tmp_path)
+        stale_id = _seed_stale(root)
+        store = MemoryStore(root, clock=lambda: CLOCK_DATE, remover=sandbox_safe_remove, embedder=None)
+        snapshot_active_during_decay: list[bool] = []
+        real_decay = store.decay_sweep
+
+        def _probe_decay() -> list[str]:
+            snapshot_active_during_decay.append(store._scan_snapshot.active)
+            return real_decay()
+
+        monkeypatch.setattr(store, "decay_sweep", _probe_decay)
+        result = run_maintain(
+            store=store,
+            window_days=30,
+            min_uses=1,
+            min_confidence=0.5,
+            ns="_shared",
+            reader=None,
+            with_decay=True,
+        )
+
+        assert result.ok is True
+        assert result.archived == (stale_id,)
+        assert snapshot_active_during_decay == [False]
+        record = json.loads((root / "health" / "health.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        assert record["stats"]["archived"] == 1
+        assert record["stats"]["active"] == 0
+        assert not store._scan_snapshot.active

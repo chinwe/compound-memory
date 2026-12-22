@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from .health import append_snapshot
 from .index import atomic_write_text
+from .liveness import open_scan_snapshot
 from .storage.dream import last_plan_path
 from .storage.gitlayer import probe_repo
 from .storage.locking import WriteLockError, probe_write_lock
@@ -189,46 +191,50 @@ def run_maintain(
             dream_summary=dream_summary,
         )
 
-    log("step=dream")
-    try:
-        report = store.dream(
-            window_days=window_days,
-            min_uses=min_uses,
-            min_confidence=min_confidence,
-            ns=ns,
-            reader=reader,
-        )
-        dream_summary = str(report["summary"])
-        if on_dream_summary is not None:
-            on_dream_summary(dream_summary)
-        atomic_write_text(
-            plan_path,
-            json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
-        )
-    except Exception as exc:
-        return fail("dream", exc)
-    steps.append("dream")
-    log(f"step=dream ok plan={plan_path}")
+    with ExitStack() as stack:
+        stack.enter_context(open_scan_snapshot(store))
 
-    if with_decay:
-        log("step=decay")
+        log("step=dream")
         try:
-            archived = store.decay_sweep()
+            report = store.dream(
+                window_days=window_days,
+                min_uses=min_uses,
+                min_confidence=min_confidence,
+                ns=ns,
+                reader=reader,
+            )
+            dream_summary = str(report["summary"])
+            if on_dream_summary is not None:
+                on_dream_summary(dream_summary)
+            atomic_write_text(
+                plan_path,
+                json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
+            )
         except Exception as exc:
-            return fail("decay", exc)
-        steps.append("decay")
-        log(f"step=decay ok archived={len(archived)}")
-    else:
-        log("step=decay skipped")
+            return fail("dream", exc)
+        steps.append("dream")
+        log(f"step=dream ok plan={plan_path}")
 
-    log("step=health-snapshot")
-    try:
-        snap = snapshot_writer(store.root, store.stats(), store.today())
-    except Exception as exc:
-        return fail("health-snapshot", exc)
-    steps.append("health-snapshot")
-    log(f"step=health-snapshot ok path={snap['path']}")
-    log("done")
+        if with_decay:
+            stack.close()
+            log("step=decay")
+            try:
+                archived = store.decay_sweep()
+            except Exception as exc:
+                return fail("decay", exc)
+            steps.append("decay")
+            log(f"step=decay ok archived={len(archived)}")
+        else:
+            log("step=decay skipped")
+
+        log("step=health-snapshot")
+        try:
+            snap = snapshot_writer(store.root, store.stats(), store.today())
+        except Exception as exc:
+            return fail("health-snapshot", exc)
+        steps.append("health-snapshot")
+        log(f"step=health-snapshot ok path={snap['path']}")
+        log("done")
 
     return MaintainResult(
         ok=True,

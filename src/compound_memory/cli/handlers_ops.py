@@ -13,6 +13,7 @@ from ..brief import build_brief, render_markdown as render_brief_markdown
 from ..extraction import extract, extract_apply, load_extract_candidates
 from ..health import trend
 from ..index import atomic_write_text
+from ..liveness import open_scan_snapshot
 from ..ops import run_doctor, run_maintain
 from ..report import build_report, render_html, render_markdown
 from ..skill_export import apply_export, inspect_export_drift, list_candidates
@@ -102,23 +103,24 @@ def cmd_distill_plan(args: argparse.Namespace) -> None:
 
 def cmd_dream(args: argparse.Namespace) -> None:
     store = open_store(args)
-    report = store.dream(
-        window_days=args.window,
-        min_uses=args.min_uses,
-        min_confidence=args.min_confidence,
-        ns=args.ns,
-        reader=args.reader,
-    )
-    print(report["summary"], file=sys.stderr)
-    if args.propose:
-        pack = store.dream_proposals(ns=args.ns, reader=args.reader)
-        path = dream_proposals_path(store.root)
-        atomic_write_text(path, json.dumps(pack, ensure_ascii=False, indent=2) + "\n")
-        empty = " empty" if not pack else ""
-        print(
-            f"dream proposals ns={report['ns']}: count={len(pack)}{empty} path={path}",
-            file=sys.stderr,
+    with open_scan_snapshot(store):
+        report = store.dream(
+            window_days=args.window,
+            min_uses=args.min_uses,
+            min_confidence=args.min_confidence,
+            ns=args.ns,
+            reader=args.reader,
         )
+        print(report["summary"], file=sys.stderr)
+        if args.propose:
+            pack = store.dream_proposals(ns=args.ns, reader=args.reader)
+            path = dream_proposals_path(store.root)
+            atomic_write_text(path, json.dumps(pack, ensure_ascii=False, indent=2) + "\n")
+            empty = " empty" if not pack else ""
+            print(
+                f"dream proposals ns={report['ns']}: count={len(pack)}{empty} path={path}",
+                file=sys.stderr,
+            )
     _emit(report)
 
 
