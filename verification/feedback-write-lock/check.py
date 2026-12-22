@@ -40,6 +40,7 @@ REPO = Path(__file__).resolve().parents[2]
 SPEC_DIR = Path(__file__).resolve().parent
 SRC = REPO / "src"
 LIFECYCLE = SRC / "compound_memory" / "storage" / "lifecycle.py"
+GATE = SRC / "compound_memory" / "storage" / "gate.py"
 LOCKING = SRC / "compound_memory" / "storage" / "locking.py"
 SKILL = REPO / ".cursor" / "skills" / "verify-feedback-write-lock" / "SKILL.md"
 SPEC = SPEC_DIR / "FeedbackWriteLock.tla"
@@ -50,13 +51,15 @@ TLC_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
 COVERED = (
     "src/compound_memory/storage/lifecycle.py",
+    "src/compound_memory/storage/gate.py",
     "src/compound_memory/storage/locking.py",
     "src/compound_memory/storage/files.py",
     "src/compound_memory/storage/facade.py",
 )
 
 SHA_RE = re.compile(r"sync_commit:\s*([0-9a-f]{40})")
-INSIDE_CALLS = ("find", "_record_event", "_save", "fold_success", "fold_failure")
+FEEDBACK_INSIDE_CALLS = ("_record_event", "_save", "fold_success", "fold_failure")
+INSIDE_CALLS = ("find", *FEEDBACK_INSIDE_CALLS)
 
 
 class CheckError(Exception):
@@ -85,27 +88,102 @@ def _call_name(node: ast.AST) -> str | None:
     return None
 
 
-def _is_write_lock_with(node: ast.With) -> bool:
+def _is_with_call(node: ast.With, attr: str) -> bool:
     if len(node.items) != 1:
         return False
     ctx = node.items[0].context_expr
-    if not isinstance(ctx, ast.Call) or not isinstance(ctx.func, ast.Attribute):
+    if not isinstance(ctx, ast.Call):
         return False
-    return ctx.func.attr == "_write_lock"
+    if isinstance(ctx.func, ast.Attribute):
+        return ctx.func.attr == attr
+    if isinstance(ctx.func, ast.Name):
+        return ctx.func.id == attr
+    return False
+
+
+def _is_write_lock_with(node: ast.With) -> bool:
+    return _is_with_call(node, "_write_lock")
+
+
+def _is_open_for_write_with(node: ast.With) -> bool:
+    return _is_with_call(node, "open_for_write")
+
+
+def _check_gate_open_for_write() -> None:
+    """storage/gate.py open_for_write delegates to _open_for_write_cm, which holds _write_lock around find and yield."""
+    tree = _parse(GATE)
+    # Locate the runtime implementation of open_for_write (skip @overload stubs with `...`).
+    impls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name == "open_for_write"
+        and not (
+            len(n.body) == 1
+            and isinstance(n.body[0], ast.Expr)
+            and isinstance(n.body[0].value, ast.Constant)
+            and n.body[0].value.value is Ellipsis
+        )
+    ]
+    if len(impls) != 1 or "_open_for_write_cm" not in _calls_named_ids(impls[0].body):
+        raise CheckError(
+            "CORRESPONDENCE FAIL: gate.open_for_write no longer delegates to _open_for_write_cm "
+            "(storage/gate.py)."
+        )
+    cm = _function(tree, "_open_for_write_cm")
+    locks = [n for n in ast.walk(cm) if isinstance(n, ast.With) and _is_write_lock_with(n)]
+    if len(locks) != 1:
+        raise CheckError(
+            "CORRESPONDENCE FAIL: gate._open_for_write_cm no longer has exactly one "
+            f"`with store._write_lock()`. Found {len(locks)}."
+        )
+    body = locks[0]
+    inside_ids = {id(n) for stmt in body.body for n in ast.walk(stmt)}
+    outside_find = [
+        node for node in ast.walk(cm) if id(node) not in inside_ids and _call_name(node) == "find"
+    ]
+    if outside_find:
+        raise CheckError(
+            "PROPERTY FAIL: gate._open_for_write_cm calls find outside `with store._write_lock()`. "
+            "find outside the lock is the lost-update bug: two feedbacks read the "
+            "same uses snapshot and the later _save overwrites the earlier increment "
+            "(gate.py _open_for_write_cm, locking.py write_lock)."
+        )
+    if "find" not in _calls_named_ids(body.body):
+        raise CheckError(
+            "CORRESPONDENCE FAIL: gate._open_for_write_cm's `with store._write_lock()` body "
+            "no longer calls find."
+        )
+    yields = [n for n in ast.walk(cm) if isinstance(n, ast.Yield)]
+    if not yields or any(id(y) not in inside_ids for y in yields):
+        raise CheckError(
+            "PROPERTY FAIL: gate._open_for_write_cm yields outside `with store._write_lock()` "
+            "(storage/gate.py). Yielding outside the lock lets feedback mutate and _save unlocked."
+        )
 
 
 def check_feedback_correspondence() -> None:
-    """find, the uses increment, and _save are one with-body. That is the critical section."""
+    """find, the uses increment, and _save share one write_lock critical section."""
     fn = _function(_parse(LIFECYCLE), "feedback")
-    locks = [n for n in ast.walk(fn) if isinstance(n, ast.With) and _is_write_lock_with(n)]
-    if len(locks) != 1:
+    gate_locks = [n for n in ast.walk(fn) if isinstance(n, ast.With) and _is_open_for_write_with(n)]
+    direct_locks = [n for n in ast.walk(fn) if isinstance(n, ast.With) and _is_write_lock_with(n)]
+
+    if len(gate_locks) == 1 and not direct_locks:
+        _check_gate_open_for_write()
+        body = gate_locks[0]
+        required_inside = FEEDBACK_INSIDE_CALLS
+        lock_desc = "`with gate.open_for_write(...)`"
+    elif len(direct_locks) == 1 and not gate_locks:
+        body = direct_locks[0]
+        required_inside = INSIDE_CALLS
+        lock_desc = "`with store._write_lock()`"
+    else:
         raise CheckError(
             "CORRESPONDENCE FAIL: lifecycle.feedback no longer has exactly one "
-            "`with store._write_lock()` (locking.py WriteLocker.write_lock). "
-            f"Found {len(locks)}. The model treats that with as one critical section "
-            "around find, _record_event, and _save."
+            "`with gate.open_for_write(...)` or `with store._write_lock()` critical section "
+            f"(found gate={len(gate_locks)}, direct={len(direct_locks)})."
         )
-    body = locks[0]
+
     inside_ids = {id(n) for stmt in body.body for n in ast.walk(stmt)}
     outside: list[str] = []
     for node in ast.walk(fn):
@@ -119,22 +197,22 @@ def check_feedback_correspondence() -> None:
         raise CheckError(
             "PROPERTY FAIL: lifecycle.feedback calls "
             + ", ".join(sorted(set(outside)))
-            + " outside `with store._write_lock()`. "
+            + f" outside {lock_desc}. "
             "find outside the lock is the lost-update bug: two feedbacks read the "
             "same uses snapshot and the later _save overwrites the earlier increment "
-            "(lifecycle.py feedback, locking.py write_lock). "
+            "(lifecycle.py feedback, gate.py _open_for_write_cm, locking.py write_lock). "
             "The TLA constant ReadOutsideLock = TRUE is this placement. "
             "Do not move the call back into the model by setting the constant TRUE "
             "on the passing config."
         )
     inside = _calls_named_ids(body.body)
-    missing = [name for name in INSIDE_CALLS if name not in inside]
+    missing = [name for name in required_inside if name not in inside]
     if missing:
         raise CheckError(
-            "CORRESPONDENCE FAIL: lifecycle.feedback's `with store._write_lock()` body "
+            f"CORRESPONDENCE FAIL: lifecycle.feedback's {lock_desc} body "
             f"no longer calls {missing}. NoLostFeedbackUpdate needs find, "
             "_record_event (mem.uses += 1), fold_success/fold_failure, and _save "
-            "in that same body. _save writes uses and confidence together."
+            "in that same critical section. _save writes uses and confidence together."
         )
 
 
@@ -494,21 +572,31 @@ def _print_broken_trace() -> None:
         print(bad_out, file=sys.stderr)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    skip_tlc = "--no-tlc" in args
+    unknown = [a for a in args if a != "--no-tlc"]
+    if unknown:
+        print(f"usage: check.py [--no-tlc] (unexpected args: {unknown})", file=sys.stderr)
+        return 2
     try:
         check_sync_commit()
         check_feedback_correspondence()
         check_write_lock_correspondence()
         print("correspondence: feedback's find / _record_event / _save are inside one write_lock; lock order matches")
         check_runtime()
-        check_tlc()
+        if not skip_tlc:
+            check_tlc()
     except CheckError as exc:
         print(str(exc), file=sys.stderr)
         text = str(exc)
-        if "PROPERTY FAIL" in text and "find" in text and "outside" in text:
+        if not skip_tlc and "PROPERTY FAIL" in text and "find" in text and "outside" in text:
             _print_broken_trace()
         return 1
-    print("PASS: NoLostFeedbackUpdate holds for the modeled interleavings of the current feedback write_lock.")
+    if skip_tlc:
+        print("PASS: correspondence and runtime write_lock checks hold (TLC skipped via --no-tlc).")
+    else:
+        print("PASS: NoLostFeedbackUpdate holds for the modeled interleavings of the current feedback write_lock.")
     return 0
 
 

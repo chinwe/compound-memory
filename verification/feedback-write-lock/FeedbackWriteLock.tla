@@ -9,11 +9,13 @@
 \* read the same snapshot, the later _save puts the earlier increment back.
 \*
 \* Code each action stands for (one action = one indivisible step there):
-\*   Begin          lifecycle.py feedback, the step into the with
-\*                  (the with itself is locking.py WriteLocker.write_lock)
-\*   FindOutside    lifecycle.py:182 store.find, placed BEFORE the with.
-\*                  Only when ReadOutsideLock. That is the lost-update bug
-\*                  (2026-10-05: find outside the lock, 13/16 runs dropped uses).
+\*   Begin          lifecycle.py feedback enters `with gate.open_for_write(...)`,
+\*                  which calls gate.py _open_for_write_cm `with store._write_lock()`
+\*                  (locking.py WriteLocker.write_lock)
+\*   FindOutside    gate.py _open_for_write_cm (or lifecycle.py) store.find placed
+\*                  BEFORE `with store._write_lock()`. Only when ReadOutsideLock.
+\*                  That is the lost-update bug (2026-10-05: find outside the lock,
+\*                  13/16 runs dropped uses).
 \*   AcquireMutex   locking.py:225 self._mutex.acquire()
 \*                  Held across the whole critical section, including flock,
 \*                  so a waiter cannot sit on flock while the holder needs
@@ -28,13 +30,13 @@
 \*                  Blocks while the other writer holds the .lock flock.
 \*   Enter          locking.py:250 self._local.lock_depth += 1
 \*                  (reentry arm is locking.py:228, same increment)
-\*   FindInside     lifecycle.py:182 mem = store.find(mem_id)
-\*                  Reads mem.uses. Inside the with when ReadOutsideLock = FALSE.
-\*   Bump           lifecycle.py:141 mem.uses += 1 inside _record_event
+\*   FindInside     gate.py:116 mem = store.find(mem_id) inside _open_for_write_cm's
+\*                  `with store._write_lock()` (when ReadOutsideLock = FALSE).
+\*   Bump           lifecycle.py:131 mem.uses += 1 inside _record_event
 \*                  The local Memory only. The file is unchanged until _save.
 \*                  Confidence is folded on this same object (fold_success /
 \*                  fold_failure) before _save; it is not a separate write.
-\*   Save           lifecycle.py:232 store._save(mem)
+\*   Save           lifecycle.py:216 store._save(mem)
 \*                  Writes the whole snapshot, uses and confidence together.
 \*                  Obsolete's _archive / already-archived _save are the same
 \*                  kind of write and are inside the same with; this run is

@@ -77,7 +77,7 @@ uv run compound-memory get <id-timeout>
 |---|---|
 | Claude Code | [`integrations/claude/README.md`](../../integrations/claude/README.md)：`claude plugin marketplace add` 然后 `claude plugin install compound-memory@compound-memory`。默认 `COMPOUND_MEMORY_AGENT_ID=agent-claude`。新会话里应能调到五个 tool；`memory_search` 返回 `{"hits": [...]}`。SessionStart 提醒是否出现，按该 README 的 `/hooks` 步骤看 |
 | WorkBuddy / CodeBuddy | [`integrations/workbuddy/README.md`](../../integrations/workbuddy/README.md)：`/plugin marketplace add chinwe/compound-memory` 然后 `/plugin install compound-memory@compound-memory`。默认 `agent-workbuddy`。同样用一次 `memory_search` 看 `hits` |
-| DeepSeek Harness (dsh) | 尚无 `integrations/` 插件，状态以 [`docs/agent-integration.md`](../agent-integration.md) §5 为准。配置写在 `~/.dsh/profiles/web/cordis.patch.yml`，`COMPOUND_MEMORY_AGENT_ID=agent-deepseek`。重启后跑 `dsh web --dump-config \| grep -A3 mcp`，并确认五个 tool（`memory_write` / `memory_search` / `memory_get` / `memory_link` / `memory_feedback`）已注册 |
+| DeepSeek Harness (dsh) | 推荐使用伴生 npm bundle [`dsh-compound-memory`](https://github.com/chinwe/dsh-compound-memory)（`dsh plugin --profile web add dsh-compound-memory`，默认 `COMPOUND_MEMORY_AGENT_ID=agent-dsh`），或按 [`docs/agent-integration.md`](../agent-integration.md) §5 手工写入 `~/.dsh/profiles/web/cordis.patch.yml`。重启后跑 `dsh --profile web --dump-config \| grep -A3 mcp`，并确认五个 tool（`memory_write` / `memory_search` / `memory_get` / `memory_link` / `memory_feedback`）已注册 |
 
 ---
 

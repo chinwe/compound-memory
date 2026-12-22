@@ -14,13 +14,48 @@
 from __future__ import annotations
 
 import glob
+import logging
 import os
 from pathlib import Path
 from typing import Callable
 
+logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL_REPO_ID = "Xenova/bge-small-zh-v1.5"
+DEFAULT_EMBED_DIM = 512
+
+
+def _parse_model_repo_id(raw: str | None) -> str:
+    stripped = (raw or "").strip()
+    return stripped or DEFAULT_MODEL_REPO_ID
+
+
+def _parse_embed_dim(raw: str | None) -> int:
+    stripped = (raw or "").strip()
+    if not stripped:
+        return DEFAULT_EMBED_DIM
+    try:
+        dim = int(stripped)
+    except ValueError:
+        logger.warning(
+            "invalid COMPOUND_MEMORY_EMBEDDING_DIM=%r; falling back to %d",
+            raw,
+            DEFAULT_EMBED_DIM,
+        )
+        return DEFAULT_EMBED_DIM
+    if dim <= 0:
+        logger.warning(
+            "non-positive COMPOUND_MEMORY_EMBEDDING_DIM=%r; falling back to %d",
+            raw,
+            DEFAULT_EMBED_DIM,
+        )
+        return DEFAULT_EMBED_DIM
+    return dim
+
+
 # 模型与维度的单一定义点：vector_engine 建表维度也从这里 import，勿另设常量
-MODEL_REPO_ID = os.environ.get("COMPOUND_MEMORY_EMBEDDING_MODEL", "Xenova/bge-small-zh-v1.5")
-EMBED_DIM = int(os.environ.get("COMPOUND_MEMORY_EMBEDDING_DIM", "512"))
+MODEL_REPO_ID = _parse_model_repo_id(os.environ.get("COMPOUND_MEMORY_EMBEDDING_MODEL"))
+EMBED_DIM = _parse_embed_dim(os.environ.get("COMPOUND_MEMORY_EMBEDDING_DIM"))
 
 # 单次 onnx run 的批量上限：rebuild 把全库一次喂进来会变成单次巨批 run
 # （LongMemEval 960 条长会话实测 >40 分钟无进度），切块让成本线性可控。

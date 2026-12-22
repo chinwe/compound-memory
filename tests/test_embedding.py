@@ -56,6 +56,29 @@ def test_env_override_resolves_model_and_dim(monkeypatch: pytest.MonkeyPatch) ->
         importlib.reload(embedding)
 
 
+@pytest.mark.parametrize("bad_dim", ["", "   ", "not-an-int", "0", "-16"])
+def test_invalid_or_blank_embed_dim_falls_back_safely(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    bad_dim: str,
+) -> None:
+    """非法或空白维度/模型环境变量不炸模块导入，安全回退默认配置。"""
+    monkeypatch.setenv("COMPOUND_MEMORY_EMBEDDING_MODEL", "   ")
+    monkeypatch.setenv("COMPOUND_MEMORY_EMBEDDING_DIM", bad_dim)
+    try:
+        with caplog.at_level("WARNING", logger=embedding.__name__):
+            mod = importlib.reload(embedding)
+        assert mod.MODEL_REPO_ID == "Xenova/bge-small-zh-v1.5"
+        assert mod.EMBED_DIM == 512
+        if bad_dim.strip():
+            assert any("COMPOUND_MEMORY_EMBEDDING_DIM" in rec.message for rec in caplog.records)
+    finally:
+        monkeypatch.delenv("COMPOUND_MEMORY_EMBEDDING_MODEL", raising=False)
+        monkeypatch.delenv("COMPOUND_MEMORY_EMBEDDING_DIM", raising=False)
+        importlib.reload(embedding)
+
+
+
 @pytest.mark.skipif(not embedding.VEC_AVAILABLE, reason="vec extra not installed")
 def test_missing_model_reports_repo_id(tmp_path: Path) -> None:
     """模型缺失的降级路径：报错消息含当前 repo id，提示运维该装哪个模型。"""

@@ -248,6 +248,46 @@ class TestSqliteVecEngineContract:
         assert second.open() is True
         assert second.entries() == {"m1": ("h1", "r1")}
 
+    def test_missing_load_extension_degrades_open_and_closes_handle(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Python 未编译 sqlite3 扩展加载支持时，open 返回 False 并关闭半开连接，绝不抛 AttributeError。"""
+        import compound_memory.vector_engine as ve
+
+        closed = {"count": 0}
+
+        class _NoExtConn:
+            def close(self) -> None:
+                closed["count"] += 1
+
+        monkeypatch.setattr(ve, "SQLITE_VEC_OK", True)
+        monkeypatch.setattr(ve.sqlite3, "connect", lambda _p: _NoExtConn())
+
+        engine = make_engine(tmp_path)
+        assert engine.open() is False
+        assert closed["count"] == 1
+
+    def test_missing_load_extension_in_rebuild_raises_engine_error_and_closes_handle(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """rebuild 遇到无 enable_load_extension 的连接时转为 VectorEngineError 并关闭句柄。"""
+        import compound_memory.vector_engine as ve
+
+        closed = {"count": 0}
+
+        class _NoExtConn:
+            def close(self) -> None:
+                closed["count"] += 1
+
+        monkeypatch.setattr(ve, "SQLITE_VEC_OK", True)
+        monkeypatch.setattr(ve.sqlite3, "connect", lambda _p: _NoExtConn())
+
+        engine = make_engine(tmp_path)
+        with pytest.raises(VectorEngineError):
+            engine.rebuild([("m1", "r1", "_shared", "h1", [1.0, 0.0, 0.0, 0.0])])
+        assert closed["count"] == 1
+
+
 
 class TestVectorIndexOrchestration:
     """编排层不变量钉（fake 引擎）：对账 diff / 降级 / batch 暂存——换引擎不得漂移。"""

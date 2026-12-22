@@ -22,10 +22,15 @@ from typing import NoReturn, Protocol, cast
 
 from .embedding import EMBED_DIM
 
+def _sqlite_load_extension_supported() -> bool:
+    """检查当前 Python 的 sqlite3 编译选项是否支持扩展加载（部分 pyenv/macOS 构建未启用）。"""
+    return hasattr(sqlite3.Connection, "enable_load_extension")
+
+
 try:
     import sqlite_vec
 
-    SQLITE_VEC_OK = True
+    SQLITE_VEC_OK = _sqlite_load_extension_supported()
 except ImportError:  # pragma: no cover - 取决于安装环境是否带 vec extra
     SQLITE_VEC_OK = False
 
@@ -128,8 +133,8 @@ class SqliteVecEngine:
             db.execute(f"CREATE TABLE IF NOT EXISTS meta ({_META_COLUMNS})")
             self._db = db
             return True
-        except sqlite3.DatabaseError:
-            self._close_quietly(db)  # 建连成功但建表失败的半开连接不留句柄
+        except (sqlite3.DatabaseError, AttributeError):
+            self._close_quietly(db)  # 建连成功但加载扩展/建表失败的半开连接不留句柄
             return False
 
     def close(self) -> None:
@@ -228,7 +233,7 @@ class SqliteVecEngine:
             fresh.close()
             fresh = None
             self.close()  # 重建用了独立连接，旧缓存引用一并作废（下次 open 重开）
-        except sqlite3.DatabaseError:
+        except (sqlite3.DatabaseError, AttributeError):
             if fresh is not None:
                 self._close_quietly(fresh)
             self.close()

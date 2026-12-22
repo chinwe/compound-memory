@@ -261,6 +261,14 @@ class TestReviewResolvePrivateGate:
             store.review_resolve([old], reader=FOREIGN)
         assert len(store.review_queue()) == 1
 
+    def test_resolve_private_contradiction_denial_names_namespace(self, store: MemoryStore):
+        """contradiction 行不存 ns；越权拒绝时报错必须点出真实私有命名空间而非空串。"""
+        mem = store.write("zcode 私有争议事实", type="fact", source=OWNER, ns=PRIVATE_NS, key="priv-ctr")
+        store.feedback(mem["id"], OWNER, outcome="contradiction")
+        with pytest.raises(PermissionError, match=PRIVATE_NS):
+            store.review_resolve([mem["id"]], reader=FOREIGN)
+        assert len(store.review_queue()) == 1
+
     def test_resolve_private_row_by_owner(self, store: MemoryStore):
         """属主清私有行 + 自动归档废置方：与 _shared 行为同构，--reader 全称/短名皆可。"""
         old, _ = self._private_conflict(store)

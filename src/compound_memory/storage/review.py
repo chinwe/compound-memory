@@ -101,6 +101,7 @@ def review_resolve(
             if mem is None:
                 return True
             ns = mem.ns
+            row["ns"] = ns  # 回填真实 ns，确保 ReviewQueue 越权报错不打印空串
         if not ns.startswith("agent-"):
             return True
         try:

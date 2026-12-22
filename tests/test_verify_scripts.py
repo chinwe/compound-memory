@@ -66,10 +66,12 @@ class TestBuildSteps:
         assert [s.name for s in steps] == [
             "mypy",
             "check_git_calls",
+            "check_write_lock",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
         ]
+        assert "--no-tlc" in steps[2].cmd
         assert "--baseline" in steps[-1].cmd
         assert "--quiet" in steps[-1].cmd
         assert "--no-incremental" in steps[0].cmd
@@ -80,6 +82,7 @@ class TestBuildSteps:
         assert [s.name for s in default_steps] == [
             "mypy",
             "check_git_calls",
+            "check_write_lock",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -101,6 +104,7 @@ class TestBuildSteps:
             "pytest_full",
             "mypy",
             "check_git_calls",
+            "check_write_lock",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -117,6 +121,7 @@ class TestBuildSteps:
             "pytest_full",
             "mypy",
             "check_git_calls",
+            "check_write_lock",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -138,7 +143,14 @@ class TestLoopRunner:
         assert report["verdict"] == "VERIFIED"
         assert len(report["iterations"]) == 1
         assert report["failed_steps"] == []
-        assert calls == ["mypy", "check_git_calls", "validate_plugins", "equivalence_smoke", "eval_retrieval"]
+        assert calls == [
+            "mypy",
+            "check_git_calls",
+            "check_write_lock",
+            "validate_plugins",
+            "equivalence_smoke",
+            "eval_retrieval",
+        ]
 
     def test_loop_exhausts_max_iters_as_not_verified(self) -> None:
         on_fail_calls: list[str] = []
@@ -161,6 +173,7 @@ class TestLoopRunner:
         assert report["failed_steps"] == [
             "mypy",
             "check_git_calls",
+            "check_write_lock",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
