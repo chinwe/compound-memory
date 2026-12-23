@@ -57,7 +57,7 @@ At `6561ae6033257cc7f2474184c1dc549a2ad2a591`, `VectorIndex.flush_pending` (`src
 - **Ghost recall (`write -> feedback(obsolete)`, `write -> forget`, `revive -> forget`)**: FIFO iteration put an earlier `archived=False` snapshot into `changed`, called `self._engine.remove(mem.id)` on a later `archived=True` entry, and then upserted `changed` back after the loop.
 - **Silent drop (`obsolete -> revive`)**: `known` was snapshotted before the loop; iteration 1 removed `mem.id` without deleting it from `known`, so iteration 2 skipped re-inserting the revived active memory.
 
-The working tree now collapses `pending` to the final entry per `mem.id` (last-write-wins) before calling `remove` / `upsert`, and `check.py` exits 0. Advance `sync_commit` in both this skill and `BatchIndexConsistency.tla` once that fix is committed.
+The fix landed in `2a30fa1` (#149), collapsing `pending` to the final entry per `mem.id` (last-write-wins) before calling `remove` / `upsert`, and `check.py` exits 0.
 
 ## When the change is intentional
 
@@ -68,7 +68,7 @@ The working tree now collapses `pending` to the final entry per `mem.id` (last-w
 
 ## Coverage
 
-sync_commit: 6561ae6033257cc7f2474184c1dc549a2ad2a591
+sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
 
 | Model action | Code |
 | --- | --- |

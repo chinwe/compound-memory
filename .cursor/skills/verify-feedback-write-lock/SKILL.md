@@ -61,7 +61,7 @@ A note that covered files differ from `sync_commit` is not itself a failure. The
 
 ## Coverage
 
-sync_commit: b2fe04c36b36662d05bf8d28a7988726bded8a25
+sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
 
 Confirmed against that commit: the covered product files above match the model, `check.py` passed, and the broken config violated `NoLostFeedbackUpdate`. Product code was not changed to get the pass. Advance this SHA only after step 5.
 
