@@ -131,15 +131,17 @@ class VectorIndex:
             return
         try:
             known = self._engine.entries()
-            seen: set[str] = set()
-            changed: list[tuple[Memory, str]] = []
+            # 按 mem.id 折叠为批内终态（last-write-wins），避免：
+            # 1) active→archived 时旧快照进 changed 在循环后 upsert 复活；
+            # 2) archived→active 时先行 remove 却命中循环前 stale known 而漏索。
+            final_by_id: dict[str, tuple[Memory, str]] = {}
             for mem, rel in pending:
+                final_by_id[mem.id] = (mem, rel)
+            changed: list[tuple[Memory, str]] = []
+            for mem, rel in final_by_id.values():
                 if mem.archived:
                     self._engine.remove(mem.id)
                     continue
-                if mem.id in seen:
-                    continue
-                seen.add(mem.id)
                 if not self._entry_up_to_date(known, mem, rel):
                     changed.append((mem, rel))
             if changed:
