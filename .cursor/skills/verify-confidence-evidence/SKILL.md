@@ -56,7 +56,7 @@ Read every TLC result with pstack `/statechart`. On a violation it shows the sho
 
 ## Coverage
 
-sync_commit: 6561ae6033257cc7f2474184c1dc549a2ad2a591
+sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
 
 | Model action | Code |
 | --- | --- |

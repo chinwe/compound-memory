@@ -1,5 +1,5 @@
 ------------------------------ MODULE ConfidenceEvidence ------------------------------
-\* sync_commit: 6561ae6033257cc7f2474184c1dc549a2ad2a591
+\* sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
 \*
 \* Compounding-engine confidence, ADR-0012 same-host gross cap, and ADR-0007
 \* contradiction freeze / uphold state machine.
