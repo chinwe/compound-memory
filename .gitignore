@@ -21,6 +21,6 @@ __pycache__/
 # LongMemEval experiment dataset & ephemeral stores (download-only, not committed)
 experiments/longmemeval/data/
 
-# TLC jar + metadir for verification/feedback-write-lock (downloaded by check.py)
-verification/feedback-write-lock/.cache/
-verification/feedback-write-lock/states/
+# TLC jar + metadir for verification/* suites (downloaded by check.py)
+verification/*/.cache/
+verification/*/states/

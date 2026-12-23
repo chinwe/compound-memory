@@ -390,6 +390,32 @@ class TestVectorIndexOrchestration:
         assert embedder.calls == 1  # 零重编码
         assert engine.commits == 2  # sync 一次 + flush 尾一次（无条件 commit 语义）
 
+    def test_flush_pending_uses_last_state_per_id(self, tmp_path: Path):
+        """批内同一 id 多次状态翻转时，flush_pending 按终态收口（last-write-wins）：
+        active→archived 不得回写复活，archived→active 不得被先行 remove 误删。"""
+        root = self._root(tmp_path)
+        embedder = CountingEmbedder(unit_embedder())
+        m1_active = make_mem("m1", "redis persistence", archived=False)
+        m1_archived = make_mem("m1", "redis persistence", archived=True)
+        m2_active = make_mem("m2", "nginx proxy", archived=False)
+        m2_archived = make_mem("m2", "nginx proxy", archived=True)
+        engine = FakeEngine(vec_db_path(root))
+        vi = make_vi(root, {"m2": (m2_active, "_shared/fact/m2.md")}, engine, embedder)
+        vi.sync(m2_active, "_shared/fact/m2.md")  # 建 m2 活动基线
+        assert "m2" in engine.meta
+
+        vi.defer()
+        vi.sync(m1_active, "_shared/fact/m1.md")
+        vi.sync(m1_archived, "_shared/fact/m1.md")  # write → obsolete / forget
+        vi.sync(m2_archived, "_shared/fact/m2.md")
+        vi.sync(m2_active, "_shared/fact/m2.md")  # obsolete → revive
+        vi.flush_pending()
+
+        assert "m1" not in engine.meta
+        assert "m1" not in engine.upserts
+        assert "m2" in engine.meta
+        assert "m2" not in engine.removes
+
     def test_engine_fault_swallowed_then_recovers(self, tmp_path: Path):
         """引擎故障抛 VectorEngineError ⇒ 编排层静默吞（宁缺勿炸）；下次写动词照常重试。"""
         root = self._root(tmp_path)
