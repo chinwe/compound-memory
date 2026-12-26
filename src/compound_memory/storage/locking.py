@@ -306,11 +306,17 @@ class WriteLocker:
         vector_index: _DeferTarget,
         do_commit: Callable[[str], None],
     ) -> None:
-        # 先退出批态再 flush：flush 与收尾 commit 不被延迟拦截
+        # 先退出批态并消费计数：flush 与收尾 commit 不被延迟拦截，
+        # 任一步异常也不得让 vector_index 卡在 defer 或把旧 batch_ops 漏进下一批。
         self.batch_depth -= 1
-        index.flush_pending()
-        vector_index.flush_pending()
-        if self.batch_ops:
-            suffix = " (partial)" if partial else ""
-            do_commit((message + suffix) if message else f"batch write {self.batch_ops} entries{suffix}")
-            self.batch_ops = 0
+        ops = self.batch_ops
+        self.batch_ops = 0
+        try:
+            index.flush_pending()
+        finally:
+            try:
+                vector_index.flush_pending()
+            finally:
+                if ops:
+                    suffix = " (partial)" if partial else ""
+                    do_commit((message + suffix) if message else f"batch write {ops} entries{suffix}")

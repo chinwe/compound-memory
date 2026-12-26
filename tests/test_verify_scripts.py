@@ -67,11 +67,15 @@ class TestBuildSteps:
             "mypy",
             "check_git_calls",
             "check_write_lock",
+            "check_confidence_evidence",
+            "check_batch_index",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
         ]
         assert "--no-tlc" in steps[2].cmd
+        assert "--no-tlc" in steps[3].cmd
+        assert "--no-tlc" in steps[4].cmd
         assert "--baseline" in steps[-1].cmd
         assert "--quiet" in steps[-1].cmd
         assert "--no-incremental" in steps[0].cmd
@@ -83,6 +87,8 @@ class TestBuildSteps:
             "mypy",
             "check_git_calls",
             "check_write_lock",
+            "check_confidence_evidence",
+            "check_batch_index",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -105,6 +111,8 @@ class TestBuildSteps:
             "mypy",
             "check_git_calls",
             "check_write_lock",
+            "check_confidence_evidence",
+            "check_batch_index",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -122,6 +130,8 @@ class TestBuildSteps:
             "mypy",
             "check_git_calls",
             "check_write_lock",
+            "check_confidence_evidence",
+            "check_batch_index",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -147,6 +157,8 @@ class TestLoopRunner:
             "mypy",
             "check_git_calls",
             "check_write_lock",
+            "check_confidence_evidence",
+            "check_batch_index",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",
@@ -174,6 +186,8 @@ class TestLoopRunner:
             "mypy",
             "check_git_calls",
             "check_write_lock",
+            "check_confidence_evidence",
+            "check_batch_index",
             "validate_plugins",
             "equivalence_smoke",
             "eval_retrieval",

@@ -117,6 +117,34 @@ class TestBatchDefersAllVerbs:
         assert embedder.calls == 1
         assert len(store.search("docker network 模式", include_neighbors=False)) == 3
 
+    def test_index_flush_failure_still_flushes_vector_and_resets_batch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """index.flush_pending 抛异常时，batch_ops 归零、vector_index 仍收口且解除 defer，已落盘写入仍提交。"""
+        embedder = CountingEmbedder(bag_embedder_factory())
+        store = MemoryStore(
+            tmp_path / "memroot",
+            clock=lambda: CLOCK_DATE,
+            remover=sandbox_safe_remove,
+            embedder=embedder,
+        )
+        before_commits = len(store.git_log(50))
+
+        def boom() -> None:
+            raise OSError("simulated index flush failure")
+
+        monkeypatch.setattr(store.index, "flush_pending", boom)
+
+        with pytest.raises(OSError, match="simulated index flush failure"):
+            with store.batch():
+                store.write(content="flush failure probe", type="fact", source="agent-a")
+
+        assert store._locking.batch_depth == 0
+        assert store._locking.batch_ops == 0
+        assert store.vector_index._pending is None
+        assert embedder.calls == 1
+        assert len(store.git_log(50)) == before_commits + 1
+
 
 class TestBatchScale:
     def test_flush_count_is_independent_of_batch_size(self, tmp_path: Path):

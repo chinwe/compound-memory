@@ -85,6 +85,22 @@ def build_steps(
                 "--no-tlc",
             ],
         ),
+        Step(
+            "check_confidence_evidence",
+            [
+                python_exe,
+                str(repo_root / "verification" / "confidence-evidence" / "check.py"),
+                "--no-tlc",
+            ],
+        ),
+        Step(
+            "check_batch_index",
+            [
+                python_exe,
+                str(repo_root / "verification" / "batch-index-consistency" / "check.py"),
+                "--no-tlc",
+            ],
+        ),
         Step("validate_plugins", [python_exe, str(repo_root / "scripts" / "validate_plugins.py")]),
         Step("equivalence_smoke", [python_exe, str(repo_root / "scripts" / "equivalence_smoke.py")]),
         Step(
