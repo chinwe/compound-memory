@@ -9,7 +9,7 @@ description: 本机跨 Agent 共享记忆库 compound-memory 的使用规范：�
 
 ## 三个必做动作（复利闭环）
 
-1. **任务开始先检索**：接到非琐碎任务，先 `memory_search` 按任务关键词查相关记忆（用户偏好、项目背景、环境坑）。缺省 `top_k=5`，要看覆盖面就显式放大。默认检索即双通道：`_shared` + 本宿主私有 ns（身份已知时自动并入，私有条目无需单独补搜）；显式传 `ns` 则只搜该 ns（精确语义）。**project 作用域（ADR 0010）**：检索缺省 fail-closed，不传 `project` 只见全局（未标注）记忆；宿主使用规则或 SessionStart hook 声明了工作区项目时，检索与写入都带上该 `project=<slug>`，即可见 全局 ∪ 该项目。**检索过滤**：按需可传 `types`（非空类型列表，限定 `episode`/`fact`/`insight`/`skill`/`decision`）与 `lesson_role`（`lesson` 或 `avoid`，只返已标注教训，排除普通记忆）；单跳邻居受 `project` 过滤但不受 `types`/`lesson_role` 裁剪。
+1. **任务开始先检索**：接到非琐碎任务，先 `memory_search` 按任务关键词查相关记忆（用户偏好、项目背景、环境坑）。缺省 `top_k=5`，要看覆盖面就显式放大。默认检索即双通道：`_shared` + 本宿主私有 ns（身份已知时自动并入，私有条目无需单独补搜）；显式传 `ns` 则只搜该 ns（精确语义）。**project 作用域（ADR 0010）**：检索缺省 fail-closed，不传 `project` 只见全局（未标注）记忆；宿主使用规则或 SessionStart hook 声明了工作区项目时，检索与写入都带上该 `project=<slug>`，即可见 全局 ∪ 该项目。**检索过滤**：按需可传 `types`（非空类型列表，限定 `episode`/`fact`/`insight`/`skill`/`decision`）与 `lesson_role`（`lesson` 或 `avoid`，只返已标注教训，排除普通记忆）；单跳邻居受 `project` 过滤但不受 `types`/`lesson_role` 裁剪。命中带 `key` / `lesson_role` / `disputed: true`（存在未裁决 contradiction）时按需下发，普通记忆维持既有字段集；MCP `memory_search` 缺省按 `max_content_chars=4000` 截断超长正文并标 `truncated: true` 与 `content_chars`，需全文时调 `memory_get`。
 2. **采纳即反馈**：命中且**实际采纳**后必须调 `memory_feedback`（`agent` 填本宿主 source id），这是复利闭环的核心动作，漏掉它记忆库就不增值。归档记忆被 feedback 自动复活。反馈带 outcome（缺省 `success`）：记忆**用对了**保持缺省；**误导了你**报 `failure`（置信度 −0.2，可降到地板 0.05，重复累计）；**内容有争议**报 `contradiction`（数值冻结、登记冲突队列待裁决）；**已被取代**报 `obsolete`（立即归档）；说不清就报 `unknown`（uses 与 last_used 仍推进，置信度不动）。每个 outcome 都推进 uses 与 last_used。置信度是证据正确性、可升可降：success 与跨宿主首验升它，failure 降它；同宿主的 success 增益累计封顶 0.3，单宿主天花板 0.8，以上只能靠跨宿主验证（ADR 0012；到顶后 feedback 照记账，数值不再升）。
 3. **任务结束沉淀**：会话确认的稳定事实（用户偏好、项目约定、环境限制、踩坑结论）用 `memory_write` 写入，判据见下表；一次性、会话内临时信息只存在于会话。
 
@@ -39,7 +39,7 @@ description: 本机跨 Agent 共享记忆库 compound-memory 的使用规范：�
 | 时机 | 动作 |
 |---|---|
 | 写教训 | 只写稳态，不写草稿。lesson → `memory_write`，type 多用 `insight`（稳态可用 `decision`），`lesson_role: lesson`。avoid → type `decision`，`lesson_role: avoid`。坑与正解并排时，links 写 `avoid:<id 或 key>`、`fixes:<id 或 key>` 或 `contradicts:<id 或 key>` |
-| 动手前 | 先 `memory_search`（可按 `lesson_role` 过滤），再对命中 `memory_get`。看 `lesson_role`，并顺着 links 里的 `avoid:` 目标再 get（前缀链不会被邻居召回自动展开）。不要为这一步加工具 |
+| 动手前 | 先 `memory_search`（可按 `lesson_role` 过滤），命中默认已附 `key`、`lesson_role` 与 `disputed: true`（若有待裁决争议）。`avoid:` / `fixes:` / `contradicts:` 指向具体 id 时会自动随邻居召回（仍受 ns/project 过滤）；指向 key 时需再按需检索或 `memory_get` |
 | 读报告 | `dream` 或 `distill-plan` 的 `negative_salience` 与 `contradiction_pairs`（dream 在 `distill` 段，与 distill-plan 同字段）。高 `failure_count`、低置信、`lesson_role: avoid`、同 key 内容冲突、`contradicts:` 对都在这里。只读 |
 | 失败反馈 | 教训误导了你：`memory_feedback`，`outcome: failure` |
 | 错教训作废 | 新写纠正正文，再归档源。走既有 `memory_write` / `distill-apply`（或 dream-apply 里**本来就过门槛**的同 key merge）。不要因为负向段或矛盾对放宽 `dream-apply` |
@@ -73,7 +73,7 @@ description: 本机跨 Agent 共享记忆库 compound-memory 的使用规范：�
 
 ### 抽取清单确认（P0：扫描只发现候选，写库仍走协议）
 
-会话 transcript 经 `extract [--since YYYY-MM-DD|Nd]` 确定性扫描（模式匹配、零 LLM）产出疑似值得沉淀的用户陈述清单（`--since` 可限定只扫指定日期或最近 N 天如 `7d` 内修改的会话文件）。Agent 读清单**逐条判断**：值得写可逐条调 `memory_write`，或在人工/Agent 审定清单后走 `extract-apply --candidates <file> --source <agent> [--dry-run]` 显式批量落库（key 自己定、优先复用 `likely_dup_of` 指向的既有条目 key；同 key 冲突照常进 review 队列；默认跳过已标重复项，除非加 `--include-dups`），不值得就丢弃；扫描器不做丢弃决策，也不直接写库。清单为空属正常（宁缺勿滥）：当前模式表只覆盖中文用户话的声明/踩坑句式，Agent 复述与命令粘贴不在扫描范围。密码、账号句式不进候选；清单落盘前会把密码 / token / 密钥形态打成 `[REDACTED]`（只发生在抽取候选阶段，不改记忆检索和读取）。多句按句切开，一句一个候选。
+会话 transcript 经 `extract [--since YYYY-MM-DD|Nd]` 确定性扫描（模式匹配、零 LLM）产出疑似值得沉淀的用户陈述清单（`--since` 可限定只扫指定日期或最近 N 天如 `7d` 内修改的会话文件）。Agent 读清单**逐条判断**：值得写可逐条调 `memory_write`，或在人工/Agent 审定清单后走 `extract-apply --candidates <file> --source <agent> [--dry-run]` 显式批量落库（key 自己定、优先复用 `likely_dup_of` 指向的既有条目 key；同 key 冲突照常进 review 队列；默认跳过已标重复项，除非加 `--include-dups`），不值得就丢弃；扫描器不做丢弃决策，也不直接写库。清单为空属正常（宁缺勿滥）：当前模式表覆盖中文用户话的声明/踩坑/决策句式以及英文常见句式（如 `don't use`、`never use`、`we decided to` 等），Agent 复述与命令粘贴不在扫描范围。密码、账号句式不进候选；清单落盘前会把密码 / token / 密钥形态打成 `[REDACTED]`（只发生在抽取候选阶段，不改记忆检索和读取）。多句按句切开，一句一个候选。
 
 **WorkBuddy 批量扫描**：`extract ~/.workbuddy/projects` 一次吃全部会话。实测 91 个真实会话 / 200 轮用户话只出 4 条候选，原因在于**用户话中位数仅 11 字符，多是任务请求而非陈述**（「帮我做个…」「支持哪些主题」），这是宿主交互形态决定的，不是解析缺陷（解析层已验证召回完整：216 轮全解析）。因此清单天然稀少，不要靠放宽模式表硬凑，宁可空清单，也不要噪声清单。另注两点：`subagents/` 下的 `role:user` 是 team-lead agent 的派活文本（第三人称转述用户），批量模式已跳过；`~/.workbuddy/traces/` **不接入**，因 trace 的 `toolInput` 被头部硬截到 100000 字符，单快照只剩首轮用户话，接进来是"看似扫过、实则大面积漏"，该目录只作排障线索。
 
