@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.5.18 - 2026-12-26
+
+- Adds two TLA+ formal verification suites and project-local verify skills (`verification/confidence-evidence/` + `verify-confidence-evidence`, `verification/batch-index-consistency/` + `verify-batch-index-consistency`), and fixes the bidirectional `VectorIndex.flush_pending` bug caught by the new model by collapsing `pending` entries to the final state per `mem.id` (last-write-wins) before calling `remove` / `_entry_up_to_date` (#149). Advances `sync_commit` across all 3 formal suites (#150).
+- Hardens `WriteLocker._end_batch` with upfront `batch_ops` consumption and nested `try/finally` around `index.flush_pending()`, `vector_index.flush_pending()`, and `do_commit()`, and wires `check_confidence_evidence` and `check_batch_index` (`--no-tlc`) into `scripts/verify.py` (#151).
+- Updates `integrations/{claude,workbuddy,zcode}/hooks/session-start.sh` to inject an optional compact read-only `compound-memory brief --ns _shared [--project <slug>] --budget-chars 1500 --format markdown` on SessionStart when the local binary and store exist, with `COMPOUND_MEMORY_BRIEF=0|false|off|no` opt-out, 3s timeout, empty-store suppression, and safe JSON escaping (#152).
+- Surfaces sparse decision signals (`key`, `lesson_role`, `disputed: true` when a contradiction is pending) on `search` hits (and `disputed: true` on `get`) without altering ordinary hit shapes, resolves `avoid:`/`fixes:`/`contradicts:` id prefix links in `active_neighbors` (and sanitizes them across namespaces in `get`), adds `max_content_chars` truncation (MCP `memory_search` default `4000`, setting `truncated: true` and `content_chars`), and syncs `skills/compound-memory/SKILL.md` and `docs/agent-integration.md` (fixing stale Chinese-only `extract` wording) (#153).
+- WorkBuddy/CodeBuddy and ZCode marketplace plugins bumped to 0.1.10 for compound-memory 0.5.18 alignment. Outside the PyPI sdist and wheel.
+- Claude Code marketplace plugin bumped to 0.1.11 so marketplace clients refresh against compound-memory 0.5.18. The bundled skill stays the thin wrapper, and deep rules stay at the canonical skill URL. Outside the PyPI sdist and wheel.
+
 ## 0.5.17 - 2026-12-22
 
 - Hardens optional vector and embedding degradation paths: `vector_engine.SQLITE_VEC_OK` now requires `sqlite3.Connection.enable_load_extension`, `SqliteVecEngine.open()` and `rebuild()` catch `AttributeError` without leaking connection handles so Python builds lacking loadable SQLite extensions cleanly degrade to `lexical / engine-unavailable`; `embedding.py` parses `COMPOUND_MEMORY_EMBEDDING_MODEL` and `COMPOUND_MEMORY_EMBEDDING_DIM` defensively with warning + default fallback; `storage/review.py::may_clear` backfills resolved private namespaces onto contradiction rows so denial errors name the real namespace; updates `verification/feedback-write-lock/check.py` for `storage/gate.py::open_for_write` and wires `--no-tlc` correspondence + runtime checks into `scripts/verify.py`; unifies DeepSeek Harness agent id to `agent-dsh` across docs and canonical `SKILL.md` and documents CLI `report` / `brief` (#146).

@@ -10,7 +10,7 @@
       "name": "compound-memory",
       "source": "./integrations/workbuddy",
       "description": "Local multi-agent shared memory MCP (5 tools) via uvx from PyPI",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "category": "productivity",
       "keywords": [
         "mcp",
