@@ -42,13 +42,24 @@ def _run_hook(
     cwd: Path,
     *,
     project_env: str | None = None,
+    root_env: Path | None = None,
+    brief_env: str | None = None,
+    path_env: str | None = None,
 ) -> dict:
     sh = _require_sh()
     script = REPO_ROOT / "integrations" / host / "hooks" / "session-start.sh"
     env = os.environ.copy()
     env.pop("COMPOUND_MEMORY_PROJECT", None)
+    env.pop("COMPOUND_MEMORY_ROOT", None)
+    env.pop("COMPOUND_MEMORY_BRIEF", None)
     if project_env is not None:
         env["COMPOUND_MEMORY_PROJECT"] = project_env
+    if root_env is not None:
+        env["COMPOUND_MEMORY_ROOT"] = str(root_env)
+    if brief_env is not None:
+        env["COMPOUND_MEMORY_BRIEF"] = brief_env
+    if path_env is not None:
+        env["PATH"] = path_env
 
     proc = subprocess.run(
         [sh, str(script)],
@@ -223,3 +234,89 @@ def test_plugin_thin_skill_md_covers_search_filters_and_has_no_dashes(
 
     for token in ("project", "types", "lesson_role"):
         assert token in text, f"{host} SKILL.md missing {token!r}"
+
+
+@pytest.mark.parametrize(("host", "agent_id"), HOSTS)
+def test_session_start_injects_scoped_brief_with_safe_json(
+    host: str,
+    agent_id: str,
+    tmp_path: Path,
+) -> None:
+    import sys
+
+    from compound_memory.storage import MemoryStore
+
+    store_root = tmp_path / "mem"
+    store = MemoryStore(store_root, git=False)
+    store.write(
+        'Avoid "legacy" flag\nuse --modern instead',
+        type="decision",
+        source=agent_id,
+        key="avoid-legacy",
+        lesson_role="avoid",
+        project="demo-app",
+    )
+    store.write(
+        "Global note visible everywhere",
+        type="fact",
+        source=agent_id,
+        key="global-note",
+    )
+    store.write(
+        "Other project secret note",
+        type="fact",
+        source=agent_id,
+        key="other-proj",
+        project="other-app",
+    )
+
+    venv_bin = str(Path(sys.executable).parent)
+    path_env = f"{venv_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+
+    data = _run_hook(
+        host,
+        tmp_path,
+        project_env="Demo_App",
+        root_env=store_root,
+        path_env=path_env,
+    )
+    ctx = data["hookSpecificOutput"]["additionalContext"]
+    assert "# compound-memory brief (ns=_shared project=demo-app" in ctx
+    assert 'Avoid "legacy" flag use --modern instead' in ctx
+    assert "Global note visible everywhere" in ctx
+    assert "Other project secret note" not in ctx
+
+    # Opt-out skips brief completely.
+    disabled = _run_hook(
+        host,
+        tmp_path,
+        project_env="Demo_App",
+        root_env=store_root,
+        brief_env="0",
+        path_env=path_env,
+    )
+    disabled_ctx = disabled["hookSpecificOutput"]["additionalContext"]
+    assert "# compound-memory brief" not in disabled_ctx
+    assert "Workspace project slug: demo-app" in disabled_ctx
+
+    # Uninitialized / missing store root skips brief cleanly.
+    missing = _run_hook(
+        host,
+        tmp_path,
+        project_env="Demo_App",
+        root_env=tmp_path / "no-such-store",
+        path_env=path_env,
+    )
+    assert "# compound-memory brief" not in missing["hookSpecificOutput"]["additionalContext"]
+
+    # Empty store skips placeholder brief block.
+    empty_root = tmp_path / "empty-mem"
+    MemoryStore(empty_root, git=False)
+    empty = _run_hook(
+        host,
+        tmp_path,
+        project_env="Demo_App",
+        root_env=empty_root,
+        path_env=path_env,
+    )
+    assert "# compound-memory brief" not in empty["hookSpecificOutput"]["additionalContext"]
