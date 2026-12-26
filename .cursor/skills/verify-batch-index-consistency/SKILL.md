@@ -38,7 +38,7 @@ From the repo root, with Java 11+ on `PATH` (pins TLC 2.19, tlaplus 1.7.4):
 uv run python verification/batch-index-consistency/check.py
 ```
 
-Exit 0 is a pass. Pass `--no-tlc` to run sync_commit, AST correspondence, and real `MemoryStore` runtime checks without Java/TLC.
+Exit 0 is a pass. Pass `--no-tlc` to run sync_commit, AST correspondence, and real `MemoryStore` runtime checks without Java/TLC (used by `scripts/verify.py --mode checks`).
 
 Read every TLC result with pstack `/statechart`. On a violation it shows the shortest path in plain words; on a pass it draws how the batch and feedback workers interleave. Refer to `/statechart` by name only.
 
@@ -57,7 +57,7 @@ At `6561ae6033257cc7f2474184c1dc549a2ad2a591`, `VectorIndex.flush_pending` (`src
 - **Ghost recall (`write -> feedback(obsolete)`, `write -> forget`, `revive -> forget`)**: FIFO iteration put an earlier `archived=False` snapshot into `changed`, called `self._engine.remove(mem.id)` on a later `archived=True` entry, and then upserted `changed` back after the loop.
 - **Silent drop (`obsolete -> revive`)**: `known` was snapshotted before the loop; iteration 1 removed `mem.id` without deleting it from `known`, so iteration 2 skipped re-inserting the revived active memory.
 
-The fix landed in `2a30fa1` (#149), collapsing `pending` to the final entry per `mem.id` (last-write-wins) before calling `remove` / `upsert`, and `check.py` exits 0.
+The fix landed in `2a30fa1` (#149), collapsing `pending` to the final entry per `mem.id` (last-write-wins) before calling `remove` / `upsert`, and `check.py` exits 0. In `4b7f9f1` (#151), `WriteLocker._end_batch` was also hardened to consume `batch_ops` up front and wrap `index.flush_pending()`, `vector_index.flush_pending()`, and `do_commit(...)` in nested `try/finally` blocks.
 
 ## When the change is intentional
 
@@ -68,7 +68,7 @@ The fix landed in `2a30fa1` (#149), collapsing `pending` to the final entry per 
 
 ## Coverage
 
-sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
+sync_commit: bdf1f54a53900e07ab7291b56fa3907fe157d889
 
 | Model action | Code |
 | --- | --- |
@@ -85,4 +85,4 @@ sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
 
 - **TLA+ model**: two workers (`batch`, `fb`), two items (`src`, `tmp`), lock reentry up to depth 2, two initial modes (`distill_race` and `write_retire_batch`), 80 distinct states (depth 24).
 - **Runtime check**: real `MemoryStore` exercising `distill_apply` lock reentry + atomic missing/foreign-ns/multi-project rejections, plus 5 multi-step `batch()` lifecycle sequences checking both `Index` and `VectorIndex` against disk truth.
-- **Not covered**: mid-flush `OSError` / exception inside `index.flush_pending()` leaving `vector_index._pending` un-flushed (`_end_batch` has no `try/finally` around the two `flush_pending()` calls); `os.open` lock-file creation failure fallback.
+- **Not covered**: mid-flush `OSError` / exception interleavings in TLA+ (`_end_batch` itself consumes `batch_ops` up front and wraps `index.flush_pending()`, `vector_index.flush_pending()`, and `do_commit(...)` in nested `try/finally` since `4b7f9f1`, covered by `tests/test_batch.py::TestBatchDefersAllVerbs::test_index_flush_failure_still_flushes_vector_and_resets_batch`); `os.open` lock-file creation failure fallback.
