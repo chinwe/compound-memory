@@ -1,5 +1,5 @@
 ------------------------------ MODULE BatchIndexConsistency ------------------------------
-\* sync_commit: 2a30fa1683074bb821186b9da356b8a3db27b7e1
+\* sync_commit: bdf1f54a53900e07ab7291b56fa3907fe157d889
 \*
 \* Two core batch/indexing promises in compound-memory:
 \*   1. NoLostDistillSourceUpdate: distill_apply inside batch() (reentrant
@@ -11,7 +11,7 @@
 \*
 \* Code each action stands for:
 \*   BatchStart / DistillFindOutside
-\*       distill.py:646 `with store.batch()` (locking.py:271-300) vs placing
+\*       distill.py:646 `with store.batch()` (locking.py:271-299) vs placing
 \*       `store.find(mid)` before `with store.batch()` (FindOutsideBatch = TRUE).
 \*   AcquireMutex / CheckDepth / TakeFlock / EnterLock
 \*       locking.py:225-250 WriteLocker.write_lock (reentry when depth[w] > 0).
@@ -28,13 +28,14 @@
 \*       / forget inside batch(): writes archived snapshot (srcUses := snap),
 \*       removes from lexIndex, appends (mem, "archived") to vecPending.
 \*   BatchFlushAndExit
-\*       locking.py:301-316 _end_batch: batch_depth -= 1, index.flush_pending(),
-\*       vector_index.flush_pending(), then write_lock exit (depth 1 -> 0,
-\*       unlock flock, release mutex).
-\*       FlushFirstWinsBug = TRUE models vector_index.py:134-150 as written at
-\*       sync_commit: FIFO loop collects first non-archived snapshot into
-\*       `changed`, removes on later archived entry, then upserts `changed`
-\*       AFTER the loop, resurrecting archived/forgotten memories in vecIndex.
+\*       locking.py:301-322 _end_batch: batch_depth -= 1, consumes batch_ops
+\*       up front, runs index.flush_pending(), vector_index.flush_pending(),
+\*       and do_commit(...) in nested try/finally (4b7f9f1), then write_lock
+\*       exit (depth 1 -> 0, unlock flock, release mutex).
+\*       FlushFirstWinsBug = TRUE models vector_index.py:134-150 as written
+\*       before 2a30fa1 (fixed in #149): FIFO loop collects first non-archived
+\*       snapshot into `changed`, removes on later archived entry, then upserts
+\*       `changed` AFTER the loop, resurrecting archived/forgotten memories in vecIndex.
 \*   Fb* actions
 \*       lifecycle.py:168-218 concurrent write-locked feedback(src, "success").
 
