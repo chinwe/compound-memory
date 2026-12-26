@@ -273,10 +273,15 @@ class MemoryStore:
             return {"found": False}
         result = asdict(mem)
         result["found"] = True
-        # links 输出同 ns 脱敏：跨 ns 遗留链不把对侧 id 暴露给本侧读者（与邻居召回同规则）
+        if mem.id in self._review_queue.pending_contradictions():
+            result["disputed"] = True
+        # links 输出同 ns 脱敏：跨 ns 遗留链（含 avoid:/fixes:/contradicts: 前缀）
+        # 不把对侧 id 暴露给本侧读者（与邻居召回同规则）
         same_ns_links: list[str] = []
         for l in mem.links:
-            t = self.find(l)
+            parsed_link = distill.parse_lesson_link(l)
+            target_id = parsed_link[1] if parsed_link is not None else l
+            t = self.find(target_id)
             if t is None or t.ns == mem.ns:
                 same_ns_links.append(l)
         result["links"] = same_ns_links
@@ -329,9 +334,20 @@ class MemoryStore:
         explain: bool = False,
         types: Collection[str] | str | None = None,
         lesson_role: str | None = None,
+        max_content_chars: int | None = None,
     ) -> list[dict[str, Any]]:
         return search_mod.search(
-            self, query, ns, top_k, include_neighbors, reader, project, explain, types, lesson_role
+            self,
+            query,
+            ns,
+            top_k,
+            include_neighbors,
+            reader,
+            project,
+            explain,
+            types,
+            lesson_role,
+            max_content_chars,
         )
 
     def explain(self, mem_id: str, reader: str | None = None) -> dict[str, Any]:

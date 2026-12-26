@@ -32,10 +32,12 @@ from ..model import (
     Memory,
     evidence_view,
 )
+from ..review_queue import ReviewQueue
 from ..scoring import DocStats, rank, tokenize
 from ..vector_index import VectorIndex
 from . import gate
 from ._deps import IdentityGateDeps
+from .distill import parse_lesson_link
 from .validation import check_lesson_role, check_project, check_search_types
 from .visibility import is_retrievable
 
@@ -55,6 +57,7 @@ class SearchDeps(IdentityGateDeps, Protocol):
     root: Path
     index: Index
     vector_index: VectorIndex
+    _review_queue: ReviewQueue
     _clock: Callable[[], dt.date]
     _embedder: Callable[[list[str]], list[list[float]]] | None
     _scan_window: ScanWindow
@@ -74,6 +77,7 @@ def search(
     explain: bool = False,
     types: Collection[str] | str | None = None,
     lesson_role: str | None = None,
+    max_content_chars: int | None = None,
 ) -> list[dict[str, Any]]:
     """检索 = 选候选（store 的 layout 职责）+ 排序（scoring.rank 单一定义点）。
 
@@ -94,9 +98,19 @@ def search(
     explain 是 opt-in 排障面（#44，ADR-0008 展示边界）：True 时每个 hit 附加
     `explain` 排序分量对象（rank 单点产出）与 `evidence` 证据摘要行
     （evidence_summary）；缺省 False 返回形状逐位不变——分量只在请求时付费。
+
+    稀疏决策信号：仅在存在时附加 `key`、`lesson_role`、`disputed: True`（存在
+    未裁决 contradiction 行时），普通记忆维持既有 9+1 键形状不变。
+    max_content_chars 提供时按字符上限截断命中正文并附 `truncated`/`content_chars`。
     """
     if top_k < 0:
         raise ValueError(f"top_k must be >= 0, got: {top_k}")
+    if max_content_chars is not None and (
+        isinstance(max_content_chars, bool)
+        or not isinstance(max_content_chars, int)
+        or max_content_chars < 1
+    ):
+        raise ValueError(f"max_content_chars must be a positive int, got: {max_content_chars!r}")
     check_project(project)
     type_set = check_search_types(types)
     check_lesson_role(lesson_role)
@@ -139,15 +153,24 @@ def search(
         content_loader=(lambda mid: store.parse(store.root / rels_by_id[mid]).content) if rels_by_id else None,
         explain=explain,
     )
-    if explain and hits:
-        # 证据摘要行（#44）：只对返回的 top_k 现 parse（与 content_loader 同界，
-        # 与候选集大小无关）；hits ⊆ 候选、rels_by_id 恒可定位——防御式 .get
-        # 只是「检索降级不报错」的一致性，不构成预期路径。缓存条目不携带证据块
-        # （_doc_entry 固定键集），按 id 视图的全量明细走 explain 动词。
+    if hits:
+        pending = store._review_queue.pending_contradictions()
         for hit in hits:
             rel = rels_by_id.get(hit["id"])
             if rel is not None:
-                hit["evidence"] = evidence_summary(store.parse(store.root / rel))
+                parsed = store.parse(store.root / rel)
+                if parsed.key:
+                    hit["key"] = parsed.key
+                if parsed.lesson_role:
+                    hit["lesson_role"] = parsed.lesson_role
+                if explain:
+                    hit["evidence"] = evidence_summary(parsed)
+            if hit["id"] in pending:
+                hit["disputed"] = True
+            if max_content_chars is not None and len(hit["content"]) > max_content_chars:
+                hit["content_chars"] = len(hit["content"])
+                hit["content"] = hit["content"][:max_content_chars].rstrip() + "..."
+                hit["truncated"] = True
     return hits
 
 
@@ -291,15 +314,23 @@ def active_neighbors(
     if mem is None:
         return []
     out: list[Memory] = []
+    seen_ids: set[str] = set()
     for link_id in mem.links:
-        neighbor = store.find(link_id)
-        if neighbor is not None and is_retrievable(
-            neighbor,
-            nss=nss,
-            now=now,
-            project=project,
-            include_archived=include_archived,
+        parsed_link = parse_lesson_link(link_id)
+        target_id = parsed_link[1] if parsed_link is not None else link_id
+        neighbor = store.find(target_id)
+        if (
+            neighbor is not None
+            and neighbor.id not in seen_ids
+            and is_retrievable(
+                neighbor,
+                nss=nss,
+                now=now,
+                project=project,
+                include_archived=include_archived,
+            )
         ):
+            seen_ids.add(neighbor.id)
             out.append(neighbor)
     return out
 

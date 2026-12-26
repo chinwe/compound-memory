@@ -55,7 +55,7 @@ uv run --directory <仓库绝对路径> compound-memory init
 | Tool | 用途 | 关键点 |
 |---|---|---|
 | `memory_write` | 写入记忆 | `type`: episode/fact/insight/skill/decision；`source`: 写入方 agent id；fact/insight/skill/decision 建议带稳定 `key`；可选 `valid_from`/`valid_until`（ISO 日期）标注事实有效期——`valid_until` 已过的事实退出检索结果，但 `memory_get` 仍可读；可选 `project`（小写 slug）标注项目作用域——标注后仅同项目会话检索可见，缺省全局；可选 `lesson_role`（`lesson` 或 `avoid`，省略即普通记忆）。`content` 超过 262144 字符拒绝且不落盘 |
-| `memory_search` | 检索 | 返回 `{"hits": [...], "count", "retrieval"}` 按分数排序，缺省 `top_k=5`（要看覆盖面须显式放大）。`retrieval.mode` 为 `vector` 或 `lexical`（向量 extra/模型/引擎不可用或当次召回失败时为 lexical，并带 `reason`），词面降级因此可见。命中自动内嵌最多 3 条一度邻居（正文截到 80 字，不含归档邻居）；`include_neighbors=False` 可关。不传 `ns` 时双通道检索：`_shared` + 调用方自有私有 ns（身份已知时，私有条目自动带出）；显式传 `ns` 只搜该 ns，查 `agent-*` 时必带 `reader`（自己的 agent id），缺省即拒绝。可选 `project`（小写 slug）：**fail-closed**——不传只见全局记忆，传了见 全局 ∪ 该项目。可选 `explain: true`（排障面，#44）：每 hit 附加排序分量对象（词面/向量 rank、RRF 分、先验折算项、检索通道）与证据摘要行，缺省 hit 形状不变。CLI `search` 仍是裸数组，模式看 `stats.retrieval` |
+| `memory_search` | 检索 | 返回 `{"hits": [...], "count", "retrieval"}` 按分数排序，缺省 `top_k=5`（要看覆盖面须显式放大）。`retrieval.mode` 为 `vector` 或 `lexical`（向量 extra/模型/引擎不可用或当次召回失败时为 lexical，并带 `reason`），词面降级因此可见。命中自动内嵌最多 3 条一度邻居（正文截到 80 字，不含归档邻居，自动解析 `avoid:`/`fixes:`/`contradicts:` id 前缀链）；`include_neighbors=False` 可关。命中按需附 `key`、`lesson_role` 与 `disputed: true`（存在未裁决 contradiction 时），普通记忆保持既有键集；MCP 缺省 `max_content_chars=4000` 截断超长正文并标 `truncated: true` 与 `content_chars`。不传 `ns` 时双通道检索：`_shared` + 调用方自有私有 ns（身份已知时，私有条目自动带出）；显式传 `ns` 只搜该 ns，查 `agent-*` 时必带 `reader`（自己的 agent id），缺省即拒绝。可选 `project`（小写 slug）：**fail-closed**——不传只见全局记忆，传了见 全局 ∪ 该项目。可选 `explain: true`（排障面，#44）：每 hit 附加排序分量对象（词面/向量 rank、RRF 分、先验折算项、检索通道）与证据摘要行，缺省 hit 形状不变。CLI `search` 仍是裸数组，模式看 `stats.retrieval` |
 | `memory_get` | 按 id 取回 | 恒含 `found` 键；默认带一度邻居，不设条数上限、正文完整，并保留归档邻居（蒸馏溯源；与 search 的「最多 3 条、截断、排除归档」不同）。`valid_until` 已过的邻居两边都不展开正文。目标在私有 ns 时必带 `reader`，缺省即拒绝。按 id 恒可读（project 不限制 get 本体）；可选 `project` 只用于邻居带出的适用性过滤（邻居=全局 ∪ 该项目） |
 | `memory_link` | 双向关联两条记忆 | 复利来源②：关联带出；两条记忆必须同 ns，跨 ns 链被拒绝；私有 ns 记忆仅属主可连（`agent` 填自己的 agent id） |
 | `memory_feedback` | 上报"这条记忆被实际采纳了"（可带 outcome） | 每个 outcome 都推进 uses 与 last_used。缺省 `outcome=success`：conf+0.1（**同宿主累计封顶 0.3**，单宿主天花板 0.8，到顶后只记账不抬数值，ADR 0012）；**跨宿主首验额外 +0.15**（每宿主每记忆一次，不占配额）。可选 outcome：`failure` 误导（conf −0.2，地板 0.05，重复累计）；`contradiction` 争议（conf 冻结、入冲突队列待裁决）；`obsolete` 被取代（立即归档）；`unknown` 只记事件，置信度不动。归档记忆被 feedback 自动复活（obsolete 除外）；私有 ns 记忆仅属主可反馈。**采纳后必须调用**；用错了要如实报 failure——置信度是证据正确性，只升不降会掩护错误记忆 |
@@ -412,7 +412,7 @@ uvx --from compound-memory compound-memory distill-apply "合并后的经验" in
 | 时机 | 动作 |
 |---|---|
 | 写教训 | 只写稳态。lesson 多用 `insight`（稳态可用 `decision`），`lesson_role: lesson`。avoid 用 `decision` + `lesson_role: avoid`。不要把角色写进 key。并排时 links 用 `avoid:` / `fixes:` / `contradicts:` 加目标 id 或 key |
-| 动手前 | `memory_search` 之后对命中 `memory_get`，看 `lesson_role`，并顺着 `avoid:` 链接再 get（前缀不会被邻居召回自动展开） |
+| 动手前 | `memory_search` 命中默认已附 `key`、`lesson_role` 与 `disputed: true`（若有待裁决争议）。`avoid:`/`fixes:`/`contradicts:` 指向 id 时会随邻居自动展开，指向 key 时仍需按需检索或 `memory_get` |
 | 读报告 | 读 `dream` / `distill-plan` 的 `negative_salience` 与 `contradiction_pairs`（dream 在 `distill` 段）。只读；`suggested_action` 仍只有 merge / promote / review |
 | 失败反馈 | 教训误导了你就 `memory_feedback`，`outcome: failure` |
 | 错教训作废 | 新写纠正正文 + 归档源，走既有 `memory_write` / `distill-apply`。负向段与矛盾对不放宽 `dream-apply` |

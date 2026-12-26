@@ -113,6 +113,9 @@ def memory_write(
 memory_write.__doc__ = _WRITE_DESCRIPTION
 
 
+DEFAULT_SEARCH_CONTENT_CHARS = 4000
+
+
 @mcp.tool(structured_output=False)
 def memory_search(
     query: str,
@@ -124,8 +127,9 @@ def memory_search(
     explain: bool = False,
     types: list[str] | None = None,
     lesson_role: str | None = None,
+    max_content_chars: int | None = DEFAULT_SEARCH_CONTENT_CHARS,
 ) -> dict[str, Any]:
-    """Search memories. Fuses lexical (BM25) and, when the vec extra + model are installed, vector (BGE) recall via RRF; otherwise falls back to lexical only. The response always includes `retrieval` `{mode, reason}`: mode is `vector` or `lexical`, and reason is set when the vector channel is off or the last recall failed (embedder-unavailable, engine-unavailable, or degraded) so a lexical-only fallback is visible without a separate tool. Each hit's 'similarity' field carries the normalized RRF fusion score (fused/rrf_max) in dual-channel mode, or the normalized BM25 score in lexical-only (linear) mode; per-hit rank components and the evidence summary come via explain=true. Confidence/recency/type act only as a small tie-break. Default scope is _shared PLUS your own private 'agent-<name>' namespace (when your identity is known via attested process id or explicit reader) — private hits surface automatically, no extra query needed. Pass ns explicitly ('_shared' or 'agent-<name>') to search a single namespace. project: your workspace project slug — results span global memories plus that project's; omit it and ONLY global (untagged) memories are returned (fail-closed: project memories never leak into general sessions). types: optional non-empty list of memory types to restrict hits (episode/fact/insight/skill/decision). lesson_role: optional 'lesson' or 'avoid' filter (excludes unlabeled memories). Each hit embeds up to 3 trimmed one-hop neighbors (active only, project-filtered; not filtered by types/lesson_role) unless include_neighbors=False. explain: optional debugging carrier — pass true to attach a per-hit 'explain' object (lexical/vector rank, RRF score, prior term breakdown, retrieval channel) plus an 'evidence' summary line (outcome counts, last_verified, origin); omitted by default so the default hit shape stays unchanged. reader: your own source agent id — REQUIRED when ns is 'agent-<name>' (private namespace, readable only by its owner host). Returns {'hits': [...], 'count', 'retrieval'} sorted by score. Compounding rule: after actually adopting a hit, call memory_feedback (agent = your source id) — skipped feedbacks leave the store static."""
+    """Search memories. Fuses lexical (BM25) and, when the vec extra + model are installed, vector (BGE) recall via RRF; otherwise falls back to lexical only. The response always includes `retrieval` `{mode, reason}`: mode is `vector` or `lexical`, and reason is set when the vector channel is off or the last recall failed (embedder-unavailable, engine-unavailable, or degraded) so a lexical-only fallback is visible without a separate tool. Each hit's 'similarity' field carries the normalized RRF fusion score (fused/rrf_max) in dual-channel mode, or the normalized BM25 score in lexical-only (linear) mode; per-hit rank components and the evidence summary come via explain=true. Sparse decision fields (`key`, `lesson_role`, `disputed: true` when a contradiction is pending) are included only when present. Content is capped at `max_content_chars` (default 4000; sets `truncated: true` and `content_chars` — call memory_get for full text). Confidence/recency/type act only as a small tie-break. Default scope is _shared PLUS your own private 'agent-<name>' namespace (when your identity is known via attested process id or explicit reader) — private hits surface automatically, no extra query needed. Pass ns explicitly ('_shared' or 'agent-<name>') to search a single namespace. project: your workspace project slug — results span global memories plus that project's; omit it and ONLY global (untagged) memories are returned (fail-closed: project memories never leak into general sessions). types: optional non-empty list of memory types to restrict hits (episode/fact/insight/skill/decision). lesson_role: optional 'lesson' or 'avoid' filter (excludes unlabeled memories). Each hit embeds up to 3 trimmed one-hop neighbors (active only, project-filtered; resolves avoid:/fixes:/contradicts: id links; not filtered by types/lesson_role) unless include_neighbors=False. explain: optional debugging carrier — pass true to attach a per-hit 'explain' object (lexical/vector rank, RRF score, prior term breakdown, retrieval channel) plus an 'evidence' summary line (outcome counts, last_verified, origin); omitted by default so the default hit shape stays unchanged. reader: your own source agent id — REQUIRED when ns is 'agent-<name>' (private namespace, readable only by its owner host). Returns {'hits': [...], 'count', 'retrieval'} sorted by score. Compounding rule: after actually adopting a hit, call memory_feedback (agent = your source id) — skipped feedbacks leave the store static."""
     store = _store_or_configure()
     hits = store.search(
         query=query,
@@ -137,6 +141,7 @@ def memory_search(
         explain=explain,
         types=types,
         lesson_role=lesson_role,
+        max_content_chars=max_content_chars,
     )
     return {"hits": hits, "count": len(hits), "retrieval": store.retrieval_status()}
 
